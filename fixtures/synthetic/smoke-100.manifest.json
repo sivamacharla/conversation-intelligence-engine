@@ -1,0 +1,69 @@
+{
+  "generator": "synthetic-v1",
+  "synthetic": true,
+  "notice": "Synthetic data generated for testing. These are not real customer conversations; all names, numbers and companies are fictional.",
+  "seed": 42,
+  "size": 100,
+  "window": {
+    "start": "2026-09-07",
+    "end": "2026-11-30",
+    "weeks": 12
+  },
+  "formats": [
+    "jsonl",
+    "csv"
+  ],
+  "expected": {
+    "accepted": 95,
+    "duplicates": 1,
+    "rejected": 4,
+    "rejectedByCode": {
+      "duplicate_in_batch_conflict": 1,
+      "empty_transcript": 1,
+      "invalid_external_id": 1,
+      "invalid_timestamp": 1
+    }
+  },
+  "topicsAccepted": {
+    "accessibility_request": 1,
+    "account_access": 9,
+    "billing_dispute": 19,
+    "cancellation": 10,
+    "device_setup": 3,
+    "late_fee": 15,
+    "plan_change": 10,
+    "refund_status": 10,
+    "service_outage": 6,
+    "shipping_delay": 4,
+    "slow_connection": 8
+  },
+  "flags": {
+    "code_like": 1,
+    "contradiction": 3,
+    "duplicate_conflict": 1,
+    "duplicate_exact": 1,
+    "invalid_row": 3,
+    "long": 2,
+    "missing_metadata": 5,
+    "multilingual": 3,
+    "no_speaker_labels": 1,
+    "noisy": 10,
+    "pii": 26,
+    "prompt_injection": 1
+  },
+  "plantedShift": {
+    "description": "Second-half weight of billing_dispute for Mobile Plans multiplied by 2.2. Rates below are observed in this dataset among accepted rows (product present).",
+    "topic": "billing_dispute",
+    "product": "Mobile Plans",
+    "firstHalf": {
+      "conversations": 13,
+      "topicCount": 4,
+      "rate": 0.3077
+    },
+    "secondHalf": {
+      "conversations": 22,
+      "topicCount": 5,
+      "rate": 0.2273
+    }
+  }
+}

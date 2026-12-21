@@ -1,0 +1,21 @@
+{
+  "name": "@cie/evals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Seeded synthetic transcript generator with ground-truth labels. Scoring arrives in milestone 4.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "luxon": "3.7.2"
+  },
+  "devDependencies": {
+    "@cie/ingestion": "workspace:*",
+    "@types/luxon": "3.7.6"
+  }
+}

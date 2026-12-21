@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg17
+        env:
+          POSTGRES_USER: cie
+          # CI-only placeholder for a throwaway service container, not a secret.
+          POSTGRES_PASSWORD: cie_ci_only
+          POSTGRES_DB: cie_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cie -d cie_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+      DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5432/cie_test
+      # Integration tests create and drop their own cie_test_run_* database through this connection.
+      TEST_DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5432/cie_test
+      LLM_PROVIDER: mock
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:integration
+      - run: pnpm build
+      - name: Dependency audit (report only)
+        # Two advisories come from the Prisma CLI's config loader (developer tooling, not the request
+        # path) and need the Prisma 7 upgrade; see docs/SECURITY.md. Reported, not blocking.
+        continue-on-error: true
+        run: pnpm audit:deps

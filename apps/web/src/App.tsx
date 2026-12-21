@@ -1,0 +1,77 @@
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
+import { ErrorState, Loading } from './components/States';
+import { BatchDetailPage } from './pages/BatchDetail';
+import { ConversationDetailPage } from './pages/ConversationDetail';
+import { ConversationsPage } from './pages/Conversations';
+import { IngestPage } from './pages/Ingest';
+import { LoginPage } from './pages/Login';
+import { useSession } from './session';
+
+function Shell({ children }: { children: React.ReactNode }) {
+  const { me, signOut } = useSession();
+  return (
+    <div className="shell">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo" aria-hidden="true">◆</span>
+          <span>Conversation Intelligence</span>
+        </div>
+        <nav aria-label="Main">
+          <NavLink to="/conversations">Conversations</NavLink>
+          <NavLink to="/ingest">Ingestion</NavLink>
+        </nav>
+        {me ? (
+          <div className="who">
+            <span className="org">{me.organization.name}</span>
+            <span className="muted small">
+              {me.user.displayName} · <span className="badge role">{me.role}</span>
+            </span>
+            <button type="button" className="button ghost" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </div>
+        ) : null}
+      </header>
+      {me?.demoMode ? (
+        <div className="banner" role="note">
+          Demo mode: synthetic data only. Every name, number and company here is fictional.
+        </div>
+      ) : null}
+      <main id="main" tabIndex={-1}>
+        {children}
+      </main>
+    </div>
+  );
+}
+
+export function App() {
+  const { me, loading, error, refresh } = useSession();
+  const location = useLocation();
+
+  if (loading) return <Loading label="Checking your session…" />;
+  if (error) return <ErrorState error={error} onRetry={() => void refresh()} />;
+  if (!me) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname }} />} />
+      </Routes>
+    );
+  }
+  return (
+    <Shell>
+      <Routes>
+        <Route path="/" element={<Navigate to="/conversations" replace />} />
+        <Route path="/login" element={<Navigate to="/conversations" replace />} />
+        <Route path="/conversations" element={<ConversationsPage />} />
+        <Route path="/conversations/:id" element={<ConversationDetailPage />} />
+        <Route path="/ingest" element={<IngestPage />} />
+        <Route path="/batches/:id" element={<BatchDetailPage />} />
+        <Route path="*" element={<p>Page not found.</p>} />
+      </Routes>
+    </Shell>
+  );
+}

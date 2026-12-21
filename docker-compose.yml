@@ -1,0 +1,25 @@
+name: cie
+
+# Local services only. Redis and the worker are added in milestone 2.
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cie_local_dev_only}
+      POSTGRES_DB: cie
+    ports:
+      # Bound to loopback only.
+      - "127.0.0.1:${POSTGRES_PORT:-5442}:5432"
+    volumes:
+      - cie-pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cie -d cie"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  cie-pgdata:

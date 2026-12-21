@@ -1,0 +1,47 @@
+{
+  "name": "conversation-intelligence-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Independent portfolio project: turns customer conversation transcripts into evidence-backed intelligence with a custom TypeScript agent runtime.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "services:up": "docker compose up -d --wait",
+    "services:down": "docker compose down",
+    "db:generate": "node scripts/run-with-env.mjs pnpm --filter @cie/db generate",
+    "db:migrate": "node scripts/run-with-env.mjs pnpm --filter @cie/db migrate:deploy",
+    "db:seed": "node scripts/run-with-env.mjs pnpm --filter @cie/db seed",
+    "db:seed:demo": "node scripts/run-with-env.mjs pnpm --filter @cie/db seed:demo",
+    "fixtures:generate": "tsx scripts/generate-fixtures.ts",
+    "dev": "node scripts/run-with-env.mjs pnpm --parallel --filter @cie/api --filter @cie/web dev",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "node scripts/run-with-env.mjs pnpm -r typecheck && tsc -p tsconfig.json",
+    "test": "node scripts/run-with-env.mjs pnpm -r test",
+    "test:integration": "node scripts/run-with-env.mjs pnpm --filter @cie/api test:integration",
+    "build": "node scripts/run-with-env.mjs pnpm -r build",
+    "audit:deps": "node scripts/run-with-env.mjs pnpm audit --prod"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "24.19.5",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "globals": "16.5.0",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "3.2.7"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "esbuild",
+      "prisma"
+    ]
+  }
+}

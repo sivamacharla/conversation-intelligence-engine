@@ -1,0 +1,29 @@
+{
+  "name": "@cie/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Prisma schema, migrations and tenant-scoped data access.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "postinstall": "prisma generate",
+    "generate": "prisma generate",
+    "migrate:deploy": "prisma migrate deploy",
+    "migrate:status": "prisma migrate status",
+    "seed": "tsx src/seed-cli.ts",
+    "seed:demo": "tsx src/seed-cli.ts --with-demo-data",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cie/contracts": "workspace:*",
+    "@cie/ingestion": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prisma": "6.19.3"
+  }
+}

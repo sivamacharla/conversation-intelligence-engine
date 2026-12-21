@@ -1,0 +1,59 @@
+# Security notes (milestone 1)
+
+This is a portfolio project running on synthetic data. The controls below are real and tested, but the
+system has not been externally reviewed. Do not load real customer data into it.
+
+## Threat model and controls
+
+| Threat | Control | Verified by |
+| --- | --- | --- |
+| Tenant A reads tenant B's data | `organization_id` is a required argument of every query. Foreign IDs return 404. Composite foreign keys block cross-tenant rows in the database | `tenancy-auth.test.ts` (API and direct DB insert attempts) |
+| Over-privileged role | Permission map in `contracts/auth.ts`. The role is re-read from the membership on every request | viewer upload → 403; membership removal → 401 |
+| Stolen session token from the DB | Only the SHA-256 hash is stored; tokens are 256-bit random | test checks the cookie does not contain the stored hash |
+| CSRF | `SameSite=Strict` cookie, plus `X-CIE-Client: web` required on cookie-authenticated mutations. CORS allowlist | cookie POST without header → 403 |
+| PII persisted or logged | Redaction runs before storage. Logs carry route patterns, not URLs. The pino scrubber masks PII in every string. Credentials are censored by path | integration test greps DB, API responses and captured logs for every planted value |
+| Oversized or hostile files | Content-Length precheck. Streaming byte meter. Line, row, segment and transcript limits. Binary/audio detection. Rows that fail validation are rejected one by one | ingestion unit and integration tests |
+| Rejections echoing data | Rejection messages describe the rule, never the value | test asserts the bad value is absent |
+| Prototype pollution through CSV headers | csv-parse ≥ 7.0.2. Headers named `__proto__`, `constructor` and `prototype` are renamed to ignored columns | `pipeline.test.ts` |
+| Brute force or abuse | Per-IP rate limits: global, upload and login, all configurable | 429 test |
+| Demo login left on in production | Config refuses `DEMO_LOGIN_ENABLED=true` with `NODE_ENV=production`, and the default is off | `config.test.ts` |
+| Prompt injection in transcripts | No LLM runs in milestone 1. Transcript text is stored and displayed as data (React escapes it). Milestone 2 will add instruction/data separation and output validation | n/a yet |
+| Secrets in repo | `.env` is git-ignored. `.env.example` holds only local placeholders. No API keys are required anywhere | manual review |
+
+## What the redactor does not catch
+
+Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not complete. Known gaps:
+
+- **Names and street addresses.** It has no named-entity recognition. "My name is Jordan Lee" is stored as written.
+- **Non-US formats.** Phone numbers, national IDs and postcodes outside common US shapes may pass.
+- **Unusual spoken identifiers**, such as letters mixed with digit words ("A as in apple, seven, two…"),
+  digit runs split across speaker turns, or spelled-out emails ("pat at example dot com").
+- **Short numbers.** Account and date-of-birth rules need a nearby label. Bare numbers under 9 digits are kept.
+- **Over-masking.** Long order or ticket numbers may be masked as `[NUMBER]`. The log scrubber also
+  masks IP-like strings in log lines, including the server's own bind address.
+- **`external_id` is not masked.** It is the deduplication key and must be an opaque identifier from
+  the source system. It accepts `[A-Za-z0-9._:-]`, so a phone number used as an ID would be stored as is.
+- **Unknown speaker labels are dropped.** They might be names. Recognised roles and `Speaker N`
+  labels are kept.
+
+## Known gaps
+
+- **Dependency audit.** `pnpm audit --prod` reports 2 high advisories, `effect` (GHSA-7589-6fvf-x4pw)
+  and `deepmerge-ts` (GHSA-ggr8-5vv4-36mx). Both come in only through the Prisma 6 CLI's config loader
+  (`prisma › @prisma/config`). That is developer tooling that reads local config. Uploads and HTTP
+  requests never reach it. The fix is the Prisma 7 major upgrade, planned for a later milestone.
+- **Rate limits.** They are kept in process memory, so they are per instance. `trustProxy` is off: behind
+  a reverse proxy, all clients would share one bucket until a trusted-proxy setting is configured.
+- **Demo authentication only.** There is no password, SSO or MFA. Real authentication is out of scope
+  for the portfolio milestones.
+- **Expired sessions are not cleaned up.** Expired and revoked rows stay in the table until housekeeping arrives.
+- **No CSP for the web app.** Helmet's CSP covers API responses only. The Vite dev server sends no CSP,
+  so a production web host would need one.
+- **Large uploads block their request.** Ingestion runs inside the HTTP request. A 25 MB upload holds
+  that request until processing ends. Milestone 2 moves this to a worker.
+
+## Local credentials
+
+The Postgres password in `.env.example` and `docker-compose.yml` (`cie_local_dev_only`) is a
+placeholder for a container that listens on `127.0.0.1` only. CI uses its own throwaway placeholder.
+Neither protects anything real.

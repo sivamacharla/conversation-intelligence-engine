@@ -1,0 +1,306 @@
+// Milestone 1 schema. Later milestones add their entities in new migrations (see docs/PLAN.md).
+//
+// Tenant integrity: child rows reference their parent through (parent_id, organization_id), so the
+// database itself rejects a row whose parent belongs to another organization.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  admin
+  analyst
+  approver
+  viewer
+}
+
+enum IngestionBatchStatus {
+  received
+  processing
+  completed
+  completed_with_errors
+  failed
+}
+
+enum InputFormat {
+  csv
+  jsonl
+}
+
+enum SpeakerRole {
+  agent
+  customer
+  system
+  unknown
+}
+
+enum AgentRunStatus {
+  queued
+  running
+  succeeded
+  failed
+  cancelled
+}
+
+enum AgentTaskStatus {
+  pending
+  leased
+  running
+  succeeded
+  failed_retryable
+  failed_permanent
+  dead_lettered
+  cancelled
+  skipped
+}
+
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  slug      String   @unique @db.VarChar(64)
+  name      String   @db.VarChar(200)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  memberships   Membership[]
+  sessions      Session[]
+  batches       IngestionBatch[]
+  rejections    IngestionRejection[]
+  conversations Conversation[]
+  segments      TranscriptSegment[]
+  runs          AgentRun[]
+  tasks         AgentTask[]
+
+  @@map("organizations")
+}
+
+model User {
+  id          String   @id @default(uuid()) @db.Uuid
+  email       String   @unique @db.VarChar(254)
+  displayName String   @map("display_name") @db.VarChar(200)
+  isDemo      Boolean  @default(false) @map("is_demo")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  memberships Membership[]
+  sessions    Session[]
+  batches     IngestionBatch[]
+  runs        AgentRun[]
+
+  @@map("users")
+}
+
+model Membership {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  role           Role
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+/// Only the SHA-256 of the session token is stored.
+model Session {
+  id             String    @id @default(uuid()) @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.Char(64)
+  userId         String    @map("user_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([organizationId])
+  @@map("sessions")
+}
+
+model IngestionBatch {
+  id               String               @id @default(uuid()) @db.Uuid
+  organizationId   String               @map("organization_id") @db.Uuid
+  createdByUserId  String?              @map("created_by_user_id") @db.Uuid
+  status           IngestionBatchStatus @default(received)
+  format           InputFormat?
+  fileName         String?              @map("file_name") @db.VarChar(255)
+  byteSize         Int                  @default(0) @map("byte_size")
+  fileSha256       String?              @map("file_sha256") @db.Char(64)
+  idempotencyKey   String?              @map("idempotency_key") @db.VarChar(128)
+  totalRows        Int                  @default(0) @map("total_rows")
+  acceptedCount    Int                  @default(0) @map("accepted_count")
+  duplicateCount   Int                  @default(0) @map("duplicate_count")
+  rejectedCount    Int                  @default(0) @map("rejected_count")
+  segmentCount     Int                  @default(0) @map("segment_count")
+  redactionCounts  Json                 @default("{}") @map("redaction_counts")
+  errorCode        String?              @map("error_code") @db.VarChar(64)
+  errorMessage     String?              @map("error_message") @db.VarChar(500)
+  schemaVersion    String               @map("schema_version") @db.VarChar(32)
+  parserVersion    String               @map("parser_version") @db.VarChar(32)
+  redactionVersion String               @map("redaction_version") @db.VarChar(32)
+  startedAt        DateTime?            @map("started_at") @db.Timestamptz(3)
+  completedAt      DateTime?            @map("completed_at") @db.Timestamptz(3)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization  Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy     User?                @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  rejections    IngestionRejection[]
+  conversations Conversation[]
+  runs          AgentRun[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, createdAt, status])
+  @@map("ingestion_batches")
+}
+
+/// One row per rejected input row. `message` describes the problem and never contains the value.
+model IngestionRejection {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  batchId        String   @map("batch_id") @db.Uuid
+  rowNumber      Int      @map("row_number")
+  externalId     String?  @map("external_id") @db.VarChar(128)
+  code           String   @db.VarChar(64)
+  field          String?  @db.VarChar(64)
+  message        String   @db.VarChar(300)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  batch        IngestionBatch @relation(fields: [batchId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([batchId, rowNumber])
+  @@index([organizationId, batchId])
+  @@map("ingestion_rejections")
+}
+
+/// Stores redacted text only. `content_hash` is the SHA-256 of the canonical pre-redaction record.
+model Conversation {
+  id               String   @id @default(uuid()) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  batchId          String   @map("batch_id") @db.Uuid
+  externalId       String   @map("external_id") @db.VarChar(128)
+  startedAt        DateTime @map("started_at") @db.Timestamptz(3)
+  sourceTimezone   String?  @map("source_timezone") @db.VarChar(64)
+  product          String?  @db.VarChar(64)
+  region           String?  @db.VarChar(64)
+  team             String?  @db.VarChar(64)
+  channel          String?  @db.VarChar(64)
+  transcriptText   String   @map("transcript_text")
+  preview          String   @db.VarChar(240)
+  segmentCount     Int      @map("segment_count")
+  charCount        Int      @map("char_count")
+  contentHash      String   @map("content_hash") @db.Char(64)
+  redactionCounts  Json     @default("{}") @map("redaction_counts")
+  redactionVersion String   @map("redaction_version") @db.VarChar(32)
+  schemaVersion    String   @map("schema_version") @db.VarChar(32)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  batch        IngestionBatch      @relation(fields: [batchId, organizationId], references: [id, organizationId])
+  segments     TranscriptSegment[]
+
+  @@unique([organizationId, externalId])
+  @@unique([id, organizationId])
+  @@index([organizationId, startedAt])
+  @@index([organizationId, product, startedAt])
+  @@index([organizationId, batchId])
+  @@map("conversations")
+}
+
+/// `text` equals conversations.transcript_text[char_start, char_end) in UTF-16 code units.
+model TranscriptSegment {
+  id             String      @id @default(uuid()) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
+  conversationId String      @map("conversation_id") @db.Uuid
+  segmentIndex   Int         @map("segment_index")
+  speaker        SpeakerRole
+  speakerLabel   String?     @map("speaker_label") @db.VarChar(32)
+  text           String
+  charStart      Int         @map("char_start")
+  charEnd        Int         @map("char_end")
+  startMs        Int?        @map("start_ms")
+  endMs          Int?        @map("end_ms")
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([conversationId, segmentIndex])
+  @@index([organizationId, conversationId])
+  @@map("transcript_segments")
+}
+
+/// Durable run state. The worker that drives runs arrives in milestone 2.
+model AgentRun {
+  id              String         @id @default(uuid()) @db.Uuid
+  organizationId  String         @map("organization_id") @db.Uuid
+  batchId         String?        @map("batch_id") @db.Uuid
+  createdByUserId String?        @map("created_by_user_id") @db.Uuid
+  kind            String         @db.VarChar(64)
+  status          AgentRunStatus @default(queued)
+  idempotencyKey  String         @map("idempotency_key") @db.VarChar(128)
+  config          Json           @default("{}")
+  errorCode       String?        @map("error_code") @db.VarChar(64)
+  errorMessage    String?        @map("error_message") @db.VarChar(500)
+  schemaVersion   String         @map("schema_version") @db.VarChar(32)
+  startedAt       DateTime?      @map("started_at") @db.Timestamptz(3)
+  finishedAt      DateTime?      @map("finished_at") @db.Timestamptz(3)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Composite key: a run can only reference a batch in its own organization.
+  batch        IngestionBatch? @relation(fields: [batchId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  createdBy    User?           @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  tasks        AgentTask[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, createdAt, status])
+  @@map("agent_runs")
+}
+
+model AgentTask {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @map("organization_id") @db.Uuid
+  runId          String          @map("run_id") @db.Uuid
+  stage          String          @db.VarChar(64)
+  idempotencyKey String          @map("idempotency_key") @db.VarChar(200)
+  status         AgentTaskStatus @default(pending)
+  attempt        Int             @default(0)
+  maxAttempts    Int             @default(3) @map("max_attempts")
+  leaseOwner     String?         @map("lease_owner") @db.VarChar(128)
+  leaseExpiresAt DateTime?       @map("lease_expires_at") @db.Timestamptz(3)
+  input          Json?
+  output         Json?
+  errorClass     String?         @map("error_class") @db.VarChar(32)
+  errorCode      String?         @map("error_code") @db.VarChar(64)
+  errorMessage   String?         @map("error_message") @db.VarChar(500)
+  schemaVersion  String          @map("schema_version") @db.VarChar(32)
+  startedAt      DateTime?       @map("started_at") @db.Timestamptz(3)
+  finishedAt     DateTime?       @map("finished_at") @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          AgentRun     @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([runId, status])
+  @@index([organizationId, status, createdAt])
+  @@map("agent_tasks")
+}

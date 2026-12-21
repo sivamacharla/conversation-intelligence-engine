@@ -1,0 +1,101 @@
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
+import type { PrismaClient } from '@cie/db';
+import { scrubPii } from '@cie/ingestion';
+import { createLogger, isSafeRequestId, newRequestId, type Logger } from '@cie/observability';
+import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import { authPlugin, CLIENT_HEADER } from './auth';
+import type { AppConfig } from './config';
+import { registerErrorHandling } from './errors';
+import { authRoutes } from './routes/auth';
+import { conversationRoutes } from './routes/conversations';
+import { healthRoutes } from './routes/health';
+import { ingestionRoutes } from './routes/ingestion';
+
+export interface AppDeps {
+  config: AppConfig;
+  prisma: PrismaClient;
+  logger?: Logger;
+}
+
+export async function buildApp({ config, prisma, logger }: AppDeps): Promise<FastifyInstance> {
+  const log: FastifyBaseLogger = logger ?? createLogger({ name: 'cie-api', level: config.logLevel, scrub: scrubPii });
+  const app = Fastify({
+    loggerInstance: log,
+    // Fastify's built-in request log includes the full URL (query strings can hold search text).
+    // A single privacy-safe line per request is written in onResponse instead.
+    disableRequestLogging: true,
+    requestIdHeader: false,
+    genReqId: (req) => {
+      const incoming = req.headers['x-request-id'];
+      return typeof incoming === 'string' && isSafeRequestId(incoming) ? incoming : newRequestId();
+    },
+    trustProxy: false,
+    bodyLimit: 64 * 1024,
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    request.log.info(
+      {
+        method: request.method,
+        route: request.routeOptions.url ?? 'unmatched',
+        statusCode: reply.statusCode,
+        durationMs: Math.round(reply.elapsedTime),
+        org: request.auth?.organizationSlug,
+      },
+      'request completed',
+    );
+  });
+
+  registerErrorHandling(app);
+
+  await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } });
+  await app.register(cors, {
+    origin: (origin, cb) => cb(null, !origin || config.webOrigins.includes(origin)),
+    credentials: true,
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-request-id', CLIENT_HEADER],
+    exposedHeaders: ['x-request-id'],
+    maxAge: 600,
+  });
+  await app.register(rateLimit, {
+    global: true,
+    max: config.rateLimit.globalPerMin,
+    timeWindow: '1 minute',
+    errorResponseBuilder: (request, context) => ({
+      statusCode: 429,
+      error: {
+        code: 'rate_limited',
+        message: `Too many requests. Retry in ${Math.ceil(context.ttl / 1000)}s.`,
+        requestId: request.id,
+      },
+    }),
+  });
+  await app.register(cookie);
+  await app.register(multipart, {
+    limits: {
+      // One byte over the pipeline limit, so the pipeline's own size check fires first and the
+      // batch is recorded as failed with a clear error instead of being silently truncated.
+      fileSize: config.ingest.maxUploadBytes + 1,
+      files: 1,
+      fields: 4,
+      parts: 5,
+      fieldSize: 1024,
+      headerPairs: 50,
+    },
+  });
+  await app.register(authPlugin, { prisma });
+
+  await app.register(healthRoutes, { prisma });
+  await app.register(authRoutes, { prisma, config });
+  await app.register(ingestionRoutes, { prisma, config });
+  await app.register(conversationRoutes, { prisma });
+
+  return app;
+}

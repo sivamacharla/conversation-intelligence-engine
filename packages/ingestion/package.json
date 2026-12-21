@@ -1,0 +1,22 @@
+{
+  "name": "@cie/ingestion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Streaming transcript parsing, validation, redaction and segmentation. Persistence is injected.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cie/contracts": "workspace:*",
+    "csv-parse": "7.0.3",
+    "luxon": "3.7.2"
+  },
+  "devDependencies": {
+    "@types/luxon": "3.7.6"
+  }
+}
