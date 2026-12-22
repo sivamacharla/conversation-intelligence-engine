@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestApp, db, HARBOR, jsonl, login, resetData, upload, type BatchJson, type TestApp } from '../integration/helpers';
@@ -63,6 +64,39 @@ function conversationRow(id: string, i: number) {
 }
 
 const batchOf = (body: string) => (JSON.parse(body) as { batch: BatchJson }).batch;
+
+const percentile = (values: number[], p: number) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]!;
+};
+
+/** Runs `fn` while sampling this process's CPU time, peak memory and event-loop delay. */
+async function profiled<T>(fn: () => Promise<T>) {
+  const loop = monitorEventLoopDelay({ resolution: 10 });
+  loop.enable();
+  let peakRss = process.memoryUsage().rss;
+  let peakHeap = process.memoryUsage().heapUsed;
+  const sampler = setInterval(() => {
+    const m = process.memoryUsage();
+    peakRss = Math.max(peakRss, m.rss);
+    peakHeap = Math.max(peakHeap, m.heapUsed);
+  }, 50);
+  const cpu = process.cpuUsage();
+  const started = performance.now();
+  const value = await fn();
+  const ms = performance.now() - started;
+  const used = process.cpuUsage(cpu);
+  clearInterval(sampler);
+  loop.disable();
+  return {
+    value,
+    ms: Math.round(ms),
+    cpuMs: Math.round((used.user + used.system) / 1000),
+    peakRssMb: Math.round(peakRss / 1048576),
+    peakHeapMb: Math.round(peakHeap / 1048576),
+    eventLoopDelayMs: { p50: Math.round(loop.percentile(50) / 1e6), p99: Math.round(loop.percentile(99) / 1e6), max: Math.round(loop.max / 1e6) },
+  };
+}
 const metrics = (name: string, data: object) => console.warn(`LOAD_METRICS ${JSON.stringify({ scenario: name, ...data })}`);
 
 describe('load', () => {
@@ -162,5 +196,78 @@ describe('load', () => {
     expect(results.map((r) => r.statusCode)).toEqual([201, 201, 201, 201]);
     const sorted = [...single].sort((a, b) => a - b);
     metrics('throughput', { fileBytes: bytes, singleRunsMs: single, singleMedianMs: sorted[1], rowsPerSecond: Math.round(10_000 / (sorted[1]! / 1000)), concurrent4x2500Ms: concurrentMs });
+  });
+});
+
+describe('profile', () => {
+  it('uploads of 100, 1,000 and 10,000 conversations: time, CPU, memory, event-loop delay, database throughput', async () => {
+    const results = [];
+    for (const n of [100, 1_000, 10_000]) {
+      const content = jsonl(Array.from({ length: n }, (_, i) => conversationRow(`prof${n}-${i}`, i)));
+      const run = await profiled(() => upload(t.app, { token, fileName: `prof-${n}.jsonl`, content }));
+      const batch = batchOf(run.value.body);
+      expect(batch.counts.accepted).toBe(n);
+      results.push({ conversations: n, bytes: Buffer.byteLength(content), ms: run.ms, conversationsPerSecond: Math.round(n / (run.ms / 1000)), segmentsPerSecond: Math.round(batch.counts.segments / (run.ms / 1000)), cpuMs: run.cpuMs, peakRssMb: run.peakRssMb, peakHeapMb: run.peakHeapMb, eventLoopDelayMs: run.eventLoopDelayMs });
+    }
+    metrics('profile-sizes', { results });
+  });
+
+  it('maximum-size transcripts (200,000 characters each)', async () => {
+    const words = 'please check my bill the charge looks wrong and call me back at 415-555-0134 thanks ';
+    const long = (i: number) => ({ external_id: `max-${i}`, started_at: '2026-10-01T10:00:00Z', transcript: `Customer: ${words.repeat(Math.floor(199_980 / words.length))}`.slice(0, 200_000) });
+    const content = jsonl(Array.from({ length: 10 }, (_, i) => long(i)));
+    const run = await profiled(() => upload(t.app, { token, fileName: 'max.jsonl', content }));
+    const batch = batchOf(run.value.body);
+    expect(batch.counts.accepted).toBe(10);
+    metrics('profile-max-transcript', { transcripts: 10, charsEach: 200_000, bytes: Buffer.byteLength(content), segments: batch.counts.segments, ms: run.ms, msPerTranscript: Math.round(run.ms / 10), cpuMs: run.cpuMs, peakRssMb: run.peakRssMb, eventLoopDelayMs: run.eventLoopDelayMs });
+  });
+
+  it('latency percentiles: 40 sequential 100-row uploads and 8 concurrent 1,000-row uploads', async () => {
+    const sequential: number[] = [];
+    for (let k = 0; k < 40; k++) {
+      const content = jsonl(Array.from({ length: 100 }, (_, i) => conversationRow(`seq${k}-${i}`, i)));
+      const started = performance.now();
+      const res = await upload(t.app, { token, fileName: `seq-${k}.jsonl`, content });
+      sequential.push(performance.now() - started);
+      expect(res.statusCode).toBe(201);
+    }
+    const parts = Array.from({ length: 8 }, (_, p) => jsonl(Array.from({ length: 1_000 }, (_, i) => conversationRow(`conc${p}-${i}`, i))));
+    const concurrent: number[] = [];
+    const run = await profiled(() =>
+      Promise.all(
+        parts.map(async (content, p) => {
+          const started = performance.now();
+          const res = await upload(t.app, { token, fileName: `conc-${p}.jsonl`, content });
+          concurrent.push(performance.now() - started);
+          return res.statusCode;
+        }),
+      ),
+    );
+    expect(run.value).toEqual(Array(8).fill(201));
+    const summary = (v: number[]) => ({ p50: Math.round(percentile(v, 50)), p95: Math.round(percentile(v, 95)), p99: Math.round(percentile(v, 99)), max: Math.round(Math.max(...v)) });
+    metrics('profile-latency', { sequential100Rows: { uploads: 40, ...summary(sequential) }, concurrent8x1000Rows: { ...summary(concurrent), wallMs: run.ms, cpuMs: run.cpuMs, peakRssMb: run.peakRssMb, eventLoopDelayMs: run.eventLoopDelayMs } });
+  });
+
+  it('failure and recovery rates with injected deadlocks (30% of first-chunk attempts)', async () => {
+    await db().$executeRawUnsafe(`CREATE OR REPLACE FUNCTION load_flaky() RETURNS trigger AS $$
+      BEGIN IF NEW.external_id LIKE 'flaky%-0' AND random() < 0.3 THEN RAISE EXCEPTION 'injected deadlock' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    await db().$executeRawUnsafe('CREATE TRIGGER load_flaky BEFORE INSERT ON conversations FOR EACH ROW EXECUTE FUNCTION load_flaky()');
+    const statuses: number[] = [];
+    try {
+      for (let k = 0; k < 40; k++) {
+        const res = await upload(t.app, { token, fileName: `flaky-${k}.jsonl`, content: jsonl(Array.from({ length: 50 }, (_, i) => conversationRow(`flaky${k}-${i}`, i))) });
+        statuses.push(res.statusCode);
+      }
+    } finally {
+      await db().$executeRawUnsafe('DROP TRIGGER IF EXISTS load_flaky ON conversations');
+      await db().$executeRawUnsafe('DROP FUNCTION IF EXISTS load_flaky()');
+    }
+    const retries = t.logs.filter((l) => l.includes('retrying chunk transaction')).length;
+    const failed = statuses.filter((s) => s !== 201).length;
+    const stored = await db().conversation.count({ where: { externalId: { startsWith: 'flaky' } } });
+    const okBatches = await db().ingestionBatch.findMany({ where: { fileName: { startsWith: 'flaky-' }, status: 'completed' } });
+    metrics('profile-recovery', { uploads: 40, injectedDeadlockProbabilityPerAttempt: 0.3, transactionRetries: retries, failedUploads: failed, failureRate: failed / 40, storedRows: stored, expectedRows: (40 - failed) * 50 });
+    // Every upload that completed stored each row exactly once.
+    expect(stored).toBe(okBatches.length * 50);
   });
 });

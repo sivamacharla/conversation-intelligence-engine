@@ -25,14 +25,34 @@ const KNOWN_SQLSTATES = [
 ] as const;
 const SQLSTATE_IN_TEXT = new RegExp(`(?<![0-9A-Z])(${KNOWN_SQLSTATES.join('|')})(?![0-9A-Z])`);
 
-function frames(stack: string | undefined): string[] | undefined {
+/**
+ * A V8 stack frame line: "    at fn (path:line:col)" or "    at path:line:col". Only the function
+ * name (identifier-like) and the file's base name are kept, never directories (user names) or
+ * anything else on the line.
+ */
+const FRAME = /^ {4}at (?:(?<fn>[A-Za-z_$][\w$.<>[\] ]{0,99}) \()?(?<loc>(?:file:\/\/\/?|node:)?[^\s()]+?):(?<line>\d+):(?<col>\d+)\)?$/;
+
+/**
+ * Stack frames, trusted only after the exact error header (N09). V8 writes "Name: message" before
+ * the frames, and the message may itself contain lines that look like frames ("    at <text>"),
+ * so the header is skipped by matching it literally. If the stack does not start with the header
+ * (the message or name changed after capture), no frame is trusted.
+ */
+function frames(error: Error): string[] | undefined {
+  const stack = error.stack;
   if (!stack) return undefined;
-  const lines = stack
-    .split('\n')
-    .filter((line) => /^\s+at\s/.test(line))
-    .map((line) => line.trim())
-    .slice(0, MAX_FRAMES);
-  return lines.length ? lines : undefined;
+  const header = error.message ? `${error.name}: ${error.message}` : error.name;
+  if (!stack.startsWith(`${header}\n`)) return undefined;
+  const out: string[] = [];
+  for (const line of stack.slice(header.length + 1).split('\n')) {
+    const m = FRAME.exec(line);
+    if (!m?.groups) continue;
+    const file = m.groups.loc!.replace(/^file:\/\/\/?/, '').split(/[\\/]/).pop()!;
+    if (!/^[\w.@-]{1,80}$/.test(file)) continue;
+    out.push(`${m.groups.fn ?? '<anonymous>'} (${file}:${m.groups.line}:${m.groups.col})`);
+    if (out.length >= MAX_FRAMES) break;
+  }
+  return out.length ? out : undefined;
 }
 
 /** Reduces an error to a log-safe description. */
@@ -43,19 +63,27 @@ export function toSafeErrorLog(error: unknown, depth = 0): SafeErrorLog {
   if (typeof code === 'string' && CODE.test(code)) out.code = code;
   const sqlState = SQLSTATE_IN_TEXT.exec(error.message)?.[1];
   if (sqlState) out.sqlState = sqlState;
-  const stackFrames = frames(error.stack);
+  const stackFrames = frames(error);
   if (stackFrames) out.frames = stackFrames;
   if (depth < 2 && error.cause !== undefined) out.cause = toSafeErrorLog(error.cause, depth + 1);
   return out;
 }
 
+/** The only values toSafeLogMessage returns. */
+export const DRIVER_MESSAGE_CATEGORIES = ['pool_timeout', 'connection_error', 'engine_error', 'query_error', 'other'] as const;
+export type DriverMessageCategory = (typeof DRIVER_MESSAGE_CATEGORIES)[number];
+
 /**
- * Reduces a free-text driver or ORM message to something loggable: the first line only, and only if
- * it is plain words (no quotes, brackets or backticks, which is where values appear).
+ * Classifies a driver or ORM message into a fixed category (N10). The text itself is never logged:
+ * even "plain words" can be a user name or a value. Order matters ("connection pool" is a pool
+ * timeout, not a connection error).
  */
-export function toSafeLogMessage(message: string): string {
-  const first = message.trim().split('\n', 1)[0] ?? '';
-  return /^[A-Za-z0-9 ,.:;_-]{1,200}$/.test(first) ? first : 'details withheld';
+export function toSafeLogMessage(message: string): DriverMessageCategory {
+  if (/\bpool\b|timed out fetching a new connection/i.test(message)) return 'pool_timeout';
+  if (/connect|connection|ECONNREFUSED|ECONNRESET|ETIMEDOUT|closed|terminat|reach database server|server has gone away/i.test(message)) return 'connection_error';
+  if (/\bengine\b|panic|crash/i.test(message)) return 'engine_error';
+  if (/query|statement|invocation|constraint|syntax|column|relation|transaction/i.test(message)) return 'query_error';
+  return 'other';
 }
 
 /** Allowlisted SQLSTATE in a message, if any. */

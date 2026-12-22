@@ -158,13 +158,30 @@ export async function ingestStream(options: IngestOptions): Promise<IngestionSum
     const iterator = metered()[Symbol.asyncIterator]();
     const head: Buffer[] = [];
     let headBytes = 0;
-    while (headBytes < SNIFF_BYTES) {
+    // Read until SNIFF_BYTES past the first non-whitespace byte (or the end), so a file that starts
+    // with a lot of whitespace is still recognised (Phase B). The whitespace is kept for parsing,
+    // which keeps row numbers right; how much can be buffered is bounded by the upload limit.
+    let significant = -1;
+    while (significant < 0 || headBytes - significant < SNIFF_BYTES) {
       const next = await iterator.next();
       if (next.done) break;
+      if (significant < 0) {
+        for (let i = 0; i < next.value.length; i++) {
+          const at = headBytes + i;
+          const byte = next.value[i]!;
+          const bom = at < 3 && byte === [0xef, 0xbb, 0xbf][at];
+          if (!bom && byte !== 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) {
+            significant = at;
+            break;
+          }
+        }
+      }
       head.push(next.value);
       headBytes += next.value.length;
     }
-    const detected = detectFormat(Buffer.concat(head).subarray(0, SNIFF_BYTES), options.fileName);
+    const all = Buffer.concat(head);
+    const sniffEnd = significant < 0 ? all.length : Math.min(all.length, significant + SNIFF_BYTES);
+    const detected = detectFormat(all.subarray(0, sniffEnd), options.fileName);
     if (!detected.ok) throw new IngestionFileError(detected.code, detected.message);
     summary.format = detected.format;
 
@@ -175,7 +192,15 @@ export async function ingestStream(options: IngestOptions): Promise<IngestionSum
     const rows: AsyncGenerator<ParsedRow> =
       detected.format === 'csv' ? parseCsv(replay(), limits) : parseJsonl(replay(), limits);
 
+    // Normalising and redacting a large row is synchronous CPU work; yield to the event loop after
+    // ~15 ms of it so other requests on this process are not stalled (Phase C: a 200,000-character
+    // transcript held the loop for ~600 ms).
+    let busySince = performance.now();
     for await (const row of rows) {
+      if (performance.now() - busySince > 15) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        busySince = performance.now();
+      }
       summary.totalRows++;
       const rowNumber = row.kind === 'record' ? row.raw.rowNumber : row.rejection.rowNumber;
       if (summary.totalRows > limits.maxRows) {
@@ -213,6 +238,11 @@ export async function ingestStream(options: IngestOptions): Promise<IngestionSum
       if (pending.length >= chunkSize) await flushRecords();
     }
     await flushRecords();
+    if (summary.totalRows === 0) {
+      // A header-only CSV (or JSONL with nothing but blank lines after a first line) has no rows to
+      // ingest; reported like an empty file, the same for both formats.
+      throw new IngestionFileError('invalid_file', 'The file has no data rows.');
+    }
     if (overflowRows > 0) {
       await reject(
         {

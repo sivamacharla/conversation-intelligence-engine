@@ -52,6 +52,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
+/**
+ * Query keys for tenant data start with the organization, so a cached page or a late response from
+ * one tenant's session can never be read under another tenant (Phase B), even if it arrives after a
+ * sign-out and sign-in.
+ */
+export function useOrgKey(): (...parts: unknown[]) => unknown[] {
+  const { me } = useSession();
+  const org = me?.organization.id ?? 'signed-out';
+  return useCallback((...parts: unknown[]) => ['org', org, ...parts], [org]);
+}
+
 export function useSession(): SessionValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error('useSession outside SessionProvider');

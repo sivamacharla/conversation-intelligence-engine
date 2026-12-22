@@ -13,6 +13,7 @@
     "migrate:deploy": "prisma migrate deploy",
     "migrate:status": "prisma migrate status",
     "seed": "tsx src/seed-cli.ts",
+    "reredact": "tsx src/reredact-cli.ts",
     "seed:demo": "tsx src/seed-cli.ts --with-demo-data",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"

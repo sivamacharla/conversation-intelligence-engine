@@ -378,7 +378,9 @@ describe('L1 identifiers split across one speaker\'s turns', () => {
   });
 
   it('keeps segment offsets exact after masking across turns', () => {
-    const value = stored('Customer: card 4111 1111\nAgent: go on, and your email a@example.org\nCustomer: 1111 1111 done');
+    // Review N03: an intervening turn that asks for something else ends a chain, so the agent turn
+    // here is a pure acknowledgement; the email moved into the customer's first turn.
+    const value = stored('Customer: email a@example.org, card 4111 1111\nAgent: go on\nCustomer: 1111 1111 done');
     for (const segment of value.segments) {
       expect(value.transcriptText.slice(segment.charStart, segment.charEnd)).toBe(segment.text);
       for (const r of segment.redactions) expect(segment.text.slice(r.start, r.end)).toBe(`[${r.type}]`);

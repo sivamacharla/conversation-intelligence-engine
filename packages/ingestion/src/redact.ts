@@ -120,6 +120,73 @@ export function foldForMatching(input: string): string {
   return changed ? out : input;
 }
 
+/** Invisible format characters dropped from the matching view, so they cannot split a number (Phase B). */
+const INVISIBLE = new Set([0x00ad, 0x034f, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff]);
+const ND = /^\p{Nd}$/u;
+const astralDigitCache = new Map<number, number | null>();
+
+/** ASCII value of a supplementary-plane decimal digit (mathematical, segmented, historic scripts), or null. */
+function astralDigit(cp: number): number | null {
+  const cached = astralDigitCache.get(cp);
+  if (cached !== undefined) return cached;
+  let value: number | null = null;
+  if (ND.test(String.fromCodePoint(cp))) {
+    // Each set of decimal digits is a contiguous 0-9 run, and adjacent sets (such as the five
+    // mathematical digit styles) each start at their own 0, so the value is the offset modulo 10
+    // from the first digit of the contiguous run.
+    let start = cp;
+    while (start > 0x10000 && ND.test(String.fromCodePoint(start - 1))) start--;
+    value = 0x30 + ((cp - start) % 10);
+  }
+  astralDigitCache.set(cp, value);
+  return value;
+}
+
+export interface FoldedText {
+  /** The view the patterns run on. */
+  folded: string;
+  /** `map[i]` is the offset in the input of folded character i; `map[folded.length]` is the input length. Null when folded === input. */
+  map: number[] | null;
+}
+
+/**
+ * Like foldForMatching, but also folds supplementary-plane digits (two UTF-16 units become one
+ * ASCII digit) and drops invisible format characters (zero-width joiners, word joiners, soft
+ * hyphens), keeping a map back to input offsets (N07).
+ */
+export function foldWithMap(input: string): FoldedText {
+  // eslint-disable-next-line no-control-regex
+  if (!/[^\u0000-\u007f]/.test(input)) return { folded: input, map: null };
+  let folded = '';
+  const map: number[] = [];
+  let changed = false;
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i)!;
+    const width = cp > 0xffff ? 2 : 1;
+    if (INVISIBLE.has(cp)) {
+      changed = true;
+    } else if (width === 2) {
+      const digit = astralDigit(cp);
+      if (digit !== null) {
+        folded += String.fromCharCode(digit);
+        map.push(i);
+        changed = true;
+      } else {
+        folded += input.slice(i, i + 2);
+        map.push(i, i + 1);
+      }
+    } else {
+      const f = cp < 0x80 ? undefined : FOLD.get(cp);
+      folded += f === undefined ? input[i] : String.fromCharCode(f);
+      if (f !== undefined) changed = true;
+      map.push(i);
+    }
+    i += width;
+  }
+  map.push(input.length);
+  return changed ? { folded, map } : { folded: input, map: null };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Patterns (run on folded text).
 
@@ -127,21 +194,30 @@ const MONTH =
   '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const DATE = `(?:\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+${MONTH}\\s+\\d{4})`;
 const DIGIT_WORD = '(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)';
-/** A separator inside a number: one of " .-", or a line break (a number wrapped onto the next line). */
-const SEP = '(?:[ .-]|[ ]*\\n[ ]*)';
+/**
+ * A separator inside a number: up to three spaces, a "." or "-" with optional spaces around it, or a
+ * line break (a number wrapped onto the next line). Repeated spaces and dots are N04-N06.
+ */
+const SEP = '(?:[ ]{1,3}|[ ]*[.-][ ]*|[ ]*\\n[ ]*)';
 
 const RULES: readonly Rule[] = [
-  { type: 'EMAIL', pattern: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g },
+  // Letters and digits of any script, so internationalised addresses are caught too (Phase B).
+  // Every quantifier is bounded (RFC 5321 lengths): an unbounded run before "@" made redaction
+  // quadratic on long words without an "@" (Phase B performance defect).
+  {
+    type: 'EMAIL',
+    pattern: /[\p{L}\p{N}\p{M}._%+-]{1,64}@(?:[\p{L}\p{N}\p{M}-]{1,63}\.){1,8}[\p{L}\p{M}]{2,24}(?![\p{L}\p{N}\p{M}])/gu,
+  },
   {
     type: 'CARD',
-    pattern: /(?<!\d)\d(?:(?:[ -]|[ ]*\n[ ]*)?\d){12,18}(?!\d)/g,
+    pattern: new RegExp(`(?<![\\d.])\\d(?:${SEP}?\\d){12,18}(?![\\d])`, 'g'),
     keep: (match) => (luhnValid(match.replace(/\D/g, '')) ? 0 : null),
   },
-  { type: 'SSN', pattern: /(?<!\d)\d{3}(?:[- ]|[ ]*\n[ ]*)\d{2}(?:[- ]|[ ]*\n[ ]*)\d{4}(?!\d)/g },
+  { type: 'SSN', pattern: /(?<!\d)\d{3}(?:[ ]{1,3}|[ ]*-[ ]*|[ ]*\n[ ]*)\d{2}(?:[ ]{1,3}|[ ]*-[ ]*|[ ]*\n[ ]*)\d{4}(?!\d)/g },
   {
     type: 'DOB',
     pattern: new RegExp(
-      `\\b(date of birth|d\\.?o\\.?b\\.?|born on|birthday is|birth date)(\\s*(?:is|was|:)?\\s*)${DATE}`,
+      `\\b(date of birth|d\\.?o\\.?b\\.?|born on|birthday is|birth date)(\\s{0,5}(?:is|was|:)?\\s{0,5})${DATE}`,
       'gi',
     ),
     keep: (_match, [label = '', sep = '']) => label.length + sep.length,
@@ -156,7 +232,7 @@ const RULES: readonly Rule[] = [
   },
   {
     type: 'ACCOUNT',
-    pattern: /\b(account|acct|member|policy|customer)(\s*(?:number|no\.?|num|#|id)?\s*(?:is|:|#)?\s*)([A-Za-z0-9-]{6,24})\b/gi,
+    pattern: /\b(account|acct|member|policy|customer)(\s{0,5}(?:number|no\.?|num|#|id)?\s{0,5}(?:is|:|#)?\s{0,5})([A-Za-z0-9-]{6,24})\b/gi,
     keep: (_match, [label = '', sep = '', value = '']) => (value.replace(/\D/g, '').length >= 4 ? label.length + sep.length : null),
   },
   { type: 'SPOKEN_NUMBER', pattern: new RegExp(`\\b(?:${DIGIT_WORD}[\\s,-]+){6,}${DIGIT_WORD}\\b`, 'gi') },
@@ -187,12 +263,14 @@ export function redactWithSpans(input: string): RedactionWithSpans {
   // Noncharacters are not valid in interchange; any already present are replaced (same length) so
   // they can never be mistaken for a mask.
   let text = /[\uFDD0-\uFDEF]/.test(input) ? input.replace(/[\uFDD0-\uFDEF]/g, '\uFFFD') : input;
-  let folded = foldForMatching(text);
   const types: RedactionType[] = [];
   for (const rule of RULES) {
+    // Match on the folded view, replace in the original text through the offset map.
+    const { folded, map } = foldWithMap(text);
+    const at = (i: number) => (map ? map[i]! : i);
     let out = '';
-    let outFolded = '';
     let last = 0;
+    let changed = false;
     for (const m of folded.matchAll(rule.pattern)) {
       const match = m[0];
       const start = m.index;
@@ -200,14 +278,11 @@ export function redactWithSpans(input: string): RedactionWithSpans {
       const keep = rule.keep ? rule.keep(match, groups) : 0;
       if (keep === null) continue;
       const mark = encodeMark(types.push(rule.type) - 1);
-      out += text.slice(last, start + keep) + mark;
-      outFolded += folded.slice(last, start + keep) + mark;
-      last = start + match.length;
+      out += text.slice(last, at(start + keep)) + mark;
+      last = at(start + match.length);
+      changed = true;
     }
-    if (last > 0) {
-      text = out + text.slice(last);
-      folded = outFolded + folded.slice(last);
-    }
+    if (changed) text = out + text.slice(last);
   }
 
   const counts: RedactionCounts = {};

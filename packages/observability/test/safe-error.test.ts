@@ -48,12 +48,17 @@ describe('toSafeErrorLog (D4)', () => {
 });
 
 describe('toSafeLogMessage (D4)', () => {
-  it('keeps plain one-line messages and withholds anything that could quote values', () => {
-    expect(toSafeLogMessage('Connection pool timeout reached')).toBe('Connection pool timeout reached');
-    expect(toSafeLogMessage('Failing row contains (abc, my phone 415)')).toBe('details withheld');
-    expect(toSafeLogMessage('Invalid `prisma.x()` invocation')).toBe('details withheld');
-    expect(toSafeLogMessage('Key "external_id"=x')).toBe('details withheld');
-    expect(toSafeLogMessage('first line\nsecond line with data')).toBe('first line');
+  // Review N10: free text is never logged, not even "plain" one-line messages, so this test now
+  // checks the fixed categories instead of the earlier keep-plain-text behaviour.
+  it('reduces every message to a fixed category, never its text', () => {
+    expect(toSafeLogMessage('Connection pool timeout reached')).toBe('pool_timeout');
+    expect(toSafeLogMessage('Failing row contains (abc, my phone 415)')).toBe('other');
+    expect(toSafeLogMessage('Invalid `prisma.x()` invocation')).toBe('query_error');
+    expect(toSafeLogMessage('Key "external_id"=x')).toBe('other');
+    expect(toSafeLogMessage('first line\nsecond line with data')).toBe('other');
+    for (const message of ['Failing row contains (abc, my phone 415)', 'user jordan lee could not connect']) {
+      expect(toSafeLogMessage(message)).not.toMatch(/415|jordan|abc/);
+    }
   });
 
   it('extracts only allowlisted SQLSTATE codes', () => {

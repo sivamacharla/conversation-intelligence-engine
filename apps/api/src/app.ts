@@ -99,7 +99,7 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
 
   // Durable recovery (D2): batches whose ingesting process stopped are failed once their lease runs
   // out, at startup and then periodically, so none stays "processing" forever.
-  let reconciler: { stop: () => void } | null = null;
+  let reconciler: { stop: () => Promise<void> } | null = null;
   app.addHook('onReady', (done) => {
     reconciler = startReconciler(prisma, {
       leaseMs: config.ingestLeaseMs,
@@ -109,9 +109,8 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
     });
     done();
   });
-  app.addHook('onClose', (_instance, done) => {
-    reconciler?.stop();
-    done();
+  app.addHook('onClose', async () => {
+    await reconciler?.stop();
   });
 
   return app;

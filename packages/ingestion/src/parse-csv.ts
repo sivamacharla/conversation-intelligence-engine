@@ -94,7 +94,8 @@ export async function* parseCsv(source: AsyncIterable<Buffer>, limits: Ingestion
   try {
     for await (const item of parser as AsyncIterable<{ record: Record<string, string>; info: Info }>) {
       while (skipped.length) yield { kind: 'rejection', rejection: skipped.shift()! };
-      if (Object.values(item.record).some((v) => typeof v === 'string' && v.includes(INVALID_UTF8_MARK))) {
+      // Only columns that are read count: an ignored column is never stored, so its bytes do not matter.
+      if (Object.entries(item.record).some(([k, v]) => KNOWN_COLUMNS.has(k) && typeof v === 'string' && v.includes(INVALID_UTF8_MARK))) {
         // Same treatment as a JSONL line with invalid bytes: the row is rejected, nothing is guessed.
         yield {
           kind: 'rejection',

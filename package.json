@@ -16,6 +16,7 @@
     "db:migrate": "node scripts/run-with-env.mjs pnpm --filter @cie/db migrate:deploy",
     "db:seed": "node scripts/run-with-env.mjs pnpm --filter @cie/db seed",
     "db:seed:demo": "node scripts/run-with-env.mjs pnpm --filter @cie/db seed:demo",
+    "db:reredact": "node scripts/run-with-env.mjs pnpm --filter @cie/db reredact",
     "fixtures:generate": "tsx scripts/generate-fixtures.ts",
     "dev": "node scripts/run-with-env.mjs pnpm --parallel --filter @cie/api --filter @cie/web dev",
     "lint": "eslint . --max-warnings 0",

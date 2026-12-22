@@ -3,12 +3,14 @@ import { Link, useParams } from 'react-router';
 import { api } from '../api';
 import { ErrorState, Loading, RedactedText } from '../components/States';
 import { formatClock, formatDateTime } from '../format';
+import { useOrgKey } from '../session';
 
 const SPEAKER_LABEL: Record<string, string> = { agent: 'Agent', customer: 'Customer', system: 'System', unknown: 'Unknown speaker' };
 
 export function ConversationDetailPage() {
   const { id = '' } = useParams();
-  const query = useQuery({ queryKey: ['conversation', id], queryFn: () => api.conversation(id) });
+  const key = useOrgKey();
+  const query = useQuery({ queryKey: key('conversation', id), queryFn: () => api.conversation(id) });
 
   if (query.isPending) return <Loading />;
   if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;

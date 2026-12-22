@@ -29,6 +29,7 @@ export {
   type RunIngestionResult,
 } from './ingestion-service';
 export { INTERRUPTED_CODE, reconcileStaleBatches, startReconciler, touchBatch } from './reconcile';
+export { reredactConversations, type ReredactResult } from './reredact';
 export {
   conversationFacets,
   escapeLike,

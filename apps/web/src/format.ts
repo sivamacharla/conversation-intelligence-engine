@@ -26,11 +26,27 @@ export interface MaskSpan {
  * Splits text using the mask positions the server recorded. Placeholder-shaped text outside a span
  * (for example "[SSN]" typed by a customer) stays plain text.
  */
+const MASK_TYPES = new Set(['EMAIL', 'PHONE', 'CARD', 'SSN', 'DOB', 'IP', 'ACCOUNT', 'SPOKEN_NUMBER', 'NUMBER']);
+
+/** A span is used only if it has legal integer bounds, a known type, and covers exactly "[TYPE]" (N13). */
+function validSpan(text: string, span: MaskSpan): boolean {
+  return (
+    Number.isInteger(span.start) &&
+    Number.isInteger(span.end) &&
+    span.start >= 0 &&
+    span.end > span.start &&
+    span.end <= text.length &&
+    MASK_TYPES.has(span.type) &&
+    text.slice(span.start, span.end) === `[${span.type}]`
+  );
+}
+
 export function splitBySpans(text: string, spans: readonly MaskSpan[]): TextPart[] {
   const parts: TextPart[] = [];
   let last = 0;
-  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
-    if (span.start < last || span.end > text.length || span.end <= span.start) continue;
+  for (const span of spans.filter((s) => validSpan(text, s)).sort((a, b) => a.start - b.start)) {
+    // Overlapping spans: the earlier one wins, later overlapping ones are ignored.
+    if (span.start < last) continue;
     if (span.start > last) parts.push({ kind: 'text', value: text.slice(last, span.start) });
     parts.push({ kind: 'redacted', value: text.slice(span.start, span.end), type: span.type });
     last = span.end;
@@ -51,16 +67,17 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
 }
 
+/** Formats an ISO instant; anything that is not a valid instant renders as "—" instead of throwing (N11). */
 export function formatDateTime(iso: string | null | undefined, timeZone?: string | null): string {
   if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      ...(timeZone && !/^UTC[+-]/.test(timeZone) ? { timeZone } : {}),
-    }).format(new Date(iso));
+    return new Intl.DateTimeFormat('en-US', { ...options, ...(timeZone && !/^UTC[+-]/.test(timeZone) ? { timeZone } : {}) }).format(date);
   } catch {
-    return new Date(iso).toISOString();
+    // An unknown time zone: show the instant in the browser's zone rather than nothing.
+    return new Intl.DateTimeFormat('en-US', options).format(date);
   }
 }
 
@@ -78,9 +95,12 @@ export function totalRedactions(counts: Record<string, number>): number {
 
 /** Turns a date input value (YYYY-MM-DD) into an ISO instant at UTC midnight, or the next day's for an exclusive end. */
 export function dayToIso(day: string, endExclusive = false): string | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
-  const date = new Date(`${day}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return undefined;
+  const [year, month, dayOfMonth] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(year, month - 1, dayOfMonth));
+  // Date rolls impossible dates over (2026-02-30 becomes March 2); reject them instead (N12).
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== dayOfMonth) return undefined;
   if (endExclusive) date.setUTCDate(date.getUTCDate() + 1);
   return date.toISOString();
 }

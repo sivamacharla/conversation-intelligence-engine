@@ -158,6 +158,10 @@ function readTurns(fields: Record<string, unknown>, limits: IngestionLimits): Ra
     if (speaker !== undefined && speaker !== null && typeof speaker !== 'string') {
       throw new RowError('invalid_field', `${field}.speaker`, `${field}.speaker must be a string`);
     }
+    // Both fields given but naming different roles: refuse rather than pick one (Phase B).
+    if (typeof seg.speaker === 'string' && typeof seg.role === 'string' && normalizeSpeaker(seg.speaker).role !== normalizeSpeaker(seg.role).role) {
+      throw new RowError('invalid_field', `${field}.role`, `${field}.speaker and ${field}.role name different speakers`);
+    }
     const startMs = optionalMs(seg.start_ms, `${field}.start_ms`);
     const endMs = optionalMs(seg.end_ms, `${field}.end_ms`);
     if (startMs !== null && endMs !== null && endMs < startMs) {

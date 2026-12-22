@@ -36,7 +36,9 @@ const MAX_DEPTH = 6;
  */
 export function scrubDeep(value: unknown, scrub: Scrubber, depth = 0): unknown {
   if (typeof value === 'string') return scrub(value);
-  if (depth >= MAX_DEPTH || value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object') return value;
+  // Deeper structures are not walked, so they are not passed through unscrubbed either (Phase B).
+  if (depth >= MAX_DEPTH) return '[Truncated]';
   if (value instanceof Error) {
     // Keep the prototype so pino's error serializer still reports the right type.
     const clone = Object.create(Object.getPrototypeOf(value) as object) as Error & { code?: unknown };

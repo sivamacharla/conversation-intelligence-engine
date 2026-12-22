@@ -75,9 +75,13 @@ export const ingestionRoutes: FastifyPluginCallback<{ prisma: PrismaClient; conf
       // The pipeline reads from a PassThrough so that stopping early never destroys the multipart
       // stream; the rest of the request is drained in `finally` so the connection can finish cleanly.
       const source = new PassThrough();
+      // A permanent listener: destroying the source with an error after the pipeline stopped reading
+      // (the client disconnected after sending everything) would otherwise be an unhandled 'error'
+      // event, which crashes the process. The pipeline's own listeners still see errors while it reads.
+      source.on('error', () => undefined);
       disconnected.catch((error: unknown) => {
-        source.destroy(error as Error);
-        part.file.destroy();
+        if (!source.readableEnded) source.destroy(error as Error);
+        if (!part.file.readableEnded) part.file.destroy();
       });
       part.file.on('error', (error: Error & { code?: string }) => {
         // A multipart size-limit error is the same whole-file problem the pipeline reports itself.

@@ -5,7 +5,7 @@ import { Link } from 'react-router';
 import { api, ApiError, uploadFile, type UploadHandle } from '../api';
 import { Counts, Empty, ErrorState, Loading, StatusBadge } from '../components/States';
 import { formatBytes, formatDateTime, newIdempotencyKey, totalRedactions } from '../format';
-import { useSession } from '../session';
+import { useOrgKey, useSession } from '../session';
 
 type UploadState =
   | { phase: 'idle' }
@@ -15,6 +15,7 @@ type UploadState =
 
 function UploadPanel() {
   const queryClient = useQueryClient();
+  const key = useOrgKey();
   const limits = useQuery({ queryKey: ['limits'], queryFn: api.limits });
   const [state, setState] = useState<UploadState>({ phase: 'idle' });
   const [dragging, setDragging] = useState(false);
@@ -39,13 +40,13 @@ function UploadPanel() {
     handle.promise
       .then(({ body, status }) => {
         setState({ phase: 'done', result: body, status });
-        void queryClient.invalidateQueries({ queryKey: ['batches'] });
-        void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-        void queryClient.invalidateQueries({ queryKey: ['facets'] });
+        void queryClient.invalidateQueries({ queryKey: key('batches') });
+        void queryClient.invalidateQueries({ queryKey: key('conversations') });
+        void queryClient.invalidateQueries({ queryKey: key('facets') });
       })
       .catch((error: unknown) => {
         setState({ phase: 'error', file, error: error instanceof ApiError ? error : new ApiError(0, 'unknown', 'Upload failed.', null) });
-        void queryClient.invalidateQueries({ queryKey: ['batches'] });
+        void queryClient.invalidateQueries({ queryKey: key('batches') });
       })
       .finally(() => {
         handleRef.current = null;
@@ -125,7 +126,7 @@ function UploadPanel() {
               {state.error.code === 'idempotency_request_in_progress' ? 'View the upload in progress' : 'View the batch'}
             </Link>
           ) : null}
-          {state.error.status === 0 || state.error.status >= 500 ? (
+          {state.error.status === 0 || state.error.status >= 500 || state.error.code === 'idempotency_request_in_progress' ? (
             <button type="button" className="button secondary" onClick={() => start(state.file)}>
               Retry upload
             </button>
@@ -201,8 +202,9 @@ export function RejectionTable({ rows }: { rows: UploadResultDto['rejectionsPrev
 }
 
 function BatchList() {
+  const key = useOrgKey();
   const batches = useInfiniteQuery({
-    queryKey: ['batches'],
+    queryKey: key('batches'),
     queryFn: ({ pageParam }) => api.batches(pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,

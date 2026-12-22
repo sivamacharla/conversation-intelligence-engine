@@ -4,8 +4,8 @@ import { Prisma, PrismaClient } from '@prisma/client';
 export { Prisma, PrismaClient };
 export type Db = PrismaClient | Prisma.TransactionClient;
 
-/** `message` is already reduced to a log-safe form; `sqlState` is set when an allowlisted code was found. */
-export type PrismaLogHandler = (level: 'warn' | 'error', message: string, target: string, sqlState?: string) => void;
+/** `category` is one of DRIVER_MESSAGE_CATEGORIES (never the message text); `sqlState` is set when an allowlisted code was found. */
+export type PrismaLogHandler = (level: 'warn' | 'error', category: string, target: string, sqlState?: string) => void;
 
 /** Prisma only logs warnings and errors; query logging stays off so parameters never reach logs. */
 export function createPrismaClient(databaseUrl?: string, onLog?: PrismaLogHandler): PrismaClient {

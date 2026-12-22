@@ -2,6 +2,7 @@ import { createHash, type Hash } from 'node:crypto';
 import { basename } from 'node:path';
 import { AppError, SCHEMA_VERSION, type ErrorCode } from '@cie/contracts';
 import {
+  fileExtension,
   IngestionFileError,
   ingestStream,
   PARSER_VERSION,
@@ -67,11 +68,26 @@ export interface RunIngestionResult {
 }
 
 /** File names can carry personal data, so they are reduced to a redacted base name. */
+const fileNameGraphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
+/** The column is VARCHAR(255), which PostgreSQL counts in characters (code points). */
+const MAX_FILE_NAME_CHARS = 255;
+
 export function sanitizeFileName(fileName: string | null): string | null {
   if (!fileName) return null;
   // eslint-disable-next-line no-control-regex
   const base = basename(fileName.replace(/\\/g, '/')).replace(/[\u0000-\u001F\u007F]/g, '').trim();
-  return base ? scrubPii(base).slice(0, 255) : null;
+  if (!base) return null;
+  // Truncate at a grapheme boundary: slicing UTF-16 units could leave half an emoji (a lone
+  // surrogate), which the database driver rejects (Phase B).
+  let out = '';
+  let chars = 0;
+  for (const { segment } of fileNameGraphemes.segment(scrubPii(base))) {
+    const size = [...segment].length;
+    if (chars + size > MAX_FILE_NAME_CHARS) break;
+    out += segment;
+    chars += size;
+  }
+  return out || null;
 }
 
 function countsFrom(summary: IngestionSummary): Prisma.IngestionBatchUpdateManyMutationInput {
@@ -232,11 +248,12 @@ class UploadReader {
 
 type BatchRow = Pick<
   IngestionBatch,
-  'id' | 'status' | 'fileSha256' | 'headSha256' | 'receivedBytes' | 'receivedSha256' | 'errorCode' | 'errorMessage' | 'retryOfBatchId'
+  'id' | 'status' | 'fileName' | 'fileSha256' | 'headSha256' | 'receivedBytes' | 'receivedSha256' | 'errorCode' | 'errorMessage' | 'retryOfBatchId'
 >;
 const BATCH_SELECT = {
   id: true,
   status: true,
+  fileName: true,
   fileSha256: true,
   headSha256: true,
   receivedBytes: true,
@@ -299,14 +316,32 @@ export async function runIngestionBatch(prisma: PrismaClient, input: RunIngestio
       throw keyReused(settled.id);
     }
     if (FILE_FAILURES.has(settled.errorCode ?? '')) {
+      // The extension decides some of these outcomes (".txt" is refused, ".jsonl" is not), so it is
+      // part of the request's identity here (Phase B).
+      if (fileExtension(input.fileName) !== fileExtension(settled.fileName)) throw keyReused(settled.id);
       const head = await reader.readHead();
       const sha = await reader.readAll();
-      const tooLarge = settled.errorCode === 'payload_too_large';
-      const same = settled.fileSha256
-        ? sha === settled.fileSha256
-        : (settled.headSha256 === null || head === settled.headSha256) && (!tooLarge || sha === TOO_LARGE);
-      if (!same) throw keyReused(settled.id);
-      throw new AppError(settled.errorCode as ErrorCode, settled.errorMessage ?? 'This upload failed.', { batchId: settled.id, replayed: true });
+      if (settled.fileSha256) {
+        // The whole failed file is known: a byte-identical upload is a replay of the same failure.
+        if (sha !== settled.fileSha256) throw keyReused(settled.id);
+        throw new AppError(settled.errorCode as ErrorCode, settled.errorMessage ?? 'This upload failed.', {
+          batchId: settled.id,
+          replayed: true,
+          identity: 'full_hash',
+        });
+      }
+      // Only a prefix of the failed file was ever read (it was too large). A prefix cannot prove the
+      // two files are the same, so this is never reported as a replay: an upload that is also over
+      // the limit gets its own 413, with the identity stated as unknown; anything else is a 409.
+      const prefixMatches = settled.headSha256 === null || head === settled.headSha256;
+      if (settled.errorCode === 'payload_too_large' && sha === TOO_LARGE && prefixMatches) {
+        throw new AppError('payload_too_large', `The file exceeds the ${input.limits.maxUploadBytes}-byte limit.`, {
+          batchId: settled.id,
+          replayed: false,
+          identity: 'unknown',
+        });
+      }
+      throw keyReused(settled.id);
     }
     // Interrupted, revoked or internal failure: the same upload may finish the job, but only if it is
     // byte-identical to everything the failed attempt received. A shared prefix (for example the
