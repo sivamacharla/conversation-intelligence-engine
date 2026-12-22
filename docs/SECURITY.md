@@ -36,16 +36,23 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
   BMP (for example mathematical bold digits) and look-alike letters (Cyrillic "о" for "o" in an
   email) are not folded.
 - **Unusual spoken identifiers**, such as letters mixed with digit words ("A as in apple, seven, two…"),
-  digit runs split across speaker turns, or spelled-out emails ("pat at example dot com"). A number
-  wrapped onto the next line *within* one turn is caught.
+  or spelled-out emails ("pat at example dot com"). Caught: a number wrapped onto the next line within
+  one turn, and a card, SSN or phone number split across turns, either along one speaker's turns or
+  across adjacent turns of different speakers (the joined digits must form a Luhn-valid card, a 3-2-4
+  SSN or a 3-3-4 phone number, so ordinary numbers that meet at a turn boundary are left alone). Not
+  caught: a piece that is followed by words in its turn ("4111 1111 is the start"), or a number
+  broken by words inside one turn ("4111 1111 um 1111 1111").
 - **Literal placeholders.** Text such as "[SSN]" typed by a customer is kept as written. It is not
   counted and not marked in the UI; only masks with a recorded span are (`transcript_segments.redactions`).
   Segments ingested before spans were recorded have `redactions = NULL` and are marked by pattern.
 - **Short numbers.** Account and date-of-birth rules need a nearby label. Bare numbers under 9 digits are kept.
 - **Over-masking.** Long order or ticket numbers may be masked as `[NUMBER]`. The log scrubber also
   masks IP-like strings in log lines, including the server's own bind address.
-- **`external_id` is not masked.** It is the deduplication key and must be an opaque identifier from
-  the source system. It accepts `[A-Za-z0-9._:-]`, so a phone number used as an ID would be stored as is.
+- **`external_id` is not masked, so PII-shaped IDs are refused.** It is the deduplication key and must
+  be an opaque identifier from the source system. A row whose ID contains a payment card number
+  (Luhn-valid, card network prefix), a formatted SSN (`123-45-6789`) or a formatted US phone number
+  (`415-555-0134`) is rejected (`invalid_external_id`) and the ID is not echoed. Bare numeric IDs are
+  allowed, so a phone number written as `4155550134` would still be stored as is.
 - **Unknown speaker labels are dropped.** They might be names. Recognised roles and `Speaker N`
   labels are kept.
 
@@ -64,9 +71,11 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
   so a production web host would need one.
 - **Large uploads block their request.** Ingestion runs inside the HTTP request. A 25 MB upload holds
   that request until processing ends. Milestone 2 moves this to a worker.
-- **Recovery compares only the first 64 KiB.** When a key's batch failed before the whole file was
-  received, a retry is accepted if the first 64 KiB match. Later differences are caught row by row
-  (`external_id_conflict`), not as a 409.
+- **Recovery identity is limited to what was received.** A retry of an interrupted upload must match
+  every byte the failed attempt received (and its end, if it had the whole file). Bytes the failed
+  attempt never received cannot be compared; differences there are caught row by row
+  (`external_id_conflict`). The retry buffers up to the received length (at most the upload limit)
+  in memory before it writes.
 - **Lease timing.** An interrupted batch is failed only after its lease runs out (default 30 s),
   so a retry inside that window gets `409 idempotency_request_in_progress`.
 

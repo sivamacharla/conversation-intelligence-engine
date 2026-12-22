@@ -49,6 +49,22 @@ jobs:
       - run: pnpm test
       - run: pnpm test:integration
       - run: pnpm build
+      # Browser tests: Playwright's own Chromium on Ubuntu (locally the default is the installed Edge).
+      # They start their own API and web server against a throwaway database on the same service.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @cie/web exec playwright install --with-deps chromium
+      - name: Browser tests
+        run: pnpm test:e2e
+        env:
+          CIE_E2E_BROWSER: chromium
+      - name: Keep browser test traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-results
+          path: apps/web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Dependency audit (report only)
         # Two advisories come from the Prisma CLI's config loader (developer tooling, not the request
         # path) and need the Prisma 7 upgrade; see docs/SECURITY.md. Reported, not blocking.

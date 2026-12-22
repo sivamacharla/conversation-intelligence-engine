@@ -154,6 +154,44 @@ class UploadReader {
     }
   }
 
+  /** Bytes received so far and the SHA-256 of exactly those bytes. */
+  snapshot(): { bytes: number; sha256: string | null } {
+    if (this.fullSha !== null) return { bytes: this.bytes, sha256: this.fullSha };
+    return { bytes: this.bytes, sha256: this.bytes > 0 ? this.full.copy().digest('hex') : null };
+  }
+
+  /**
+   * Reads (and buffers) the first `length` bytes and returns their SHA-256, or null if the upload is
+   * shorter, too large, or (with `requireEnd`) longer than `length`. Nothing is consumed, so the
+   * buffered bytes still reach the pipeline afterwards. Memory: up to `length` (at most the upload limit).
+   */
+  async readPrefix(length: number, requireEnd: boolean): Promise<string | null> {
+    let buffered = this.buffered.reduce((n, b) => n + b.length, 0);
+    while (buffered < length) {
+      const buf = await this.nextForComparison();
+      if (!buf) return null;
+      this.buffered.push(buf);
+      buffered += buf.length;
+    }
+    if (requireEnd) {
+      if (buffered > length) return null;
+      const more = await this.nextForComparison();
+      if (more) {
+        this.buffered.push(more);
+        return null;
+      }
+      if (this.tooLarge) return null;
+    }
+    const hash = createHash('sha256');
+    let left = length;
+    for (const buf of this.buffered) {
+      if (left <= 0) break;
+      hash.update(left >= buf.length ? buf : buf.subarray(0, left));
+      left -= buf.length;
+    }
+    return hash.digest('hex');
+  }
+
   /** Reads (and buffers) until the head fingerprint is known. */
   async readHead(): Promise<string> {
     while (this.headSha === null) {
@@ -194,13 +232,15 @@ class UploadReader {
 
 type BatchRow = Pick<
   IngestionBatch,
-  'id' | 'status' | 'fileSha256' | 'headSha256' | 'errorCode' | 'errorMessage' | 'retryOfBatchId'
+  'id' | 'status' | 'fileSha256' | 'headSha256' | 'receivedBytes' | 'receivedSha256' | 'errorCode' | 'errorMessage' | 'retryOfBatchId'
 >;
 const BATCH_SELECT = {
   id: true,
   status: true,
   fileSha256: true,
   headSha256: true,
+  receivedBytes: true,
+  receivedSha256: true,
   errorCode: true,
   errorMessage: true,
   retryOfBatchId: true,
@@ -224,8 +264,9 @@ function keyReused(batchId: string): AppError {
  *   again (with `details.replayed`); different file, 409. Never a success.
  * - Key of a batch that failed for another reason (interrupted, revoked access, internal error):
  *   the same upload recovers. The key moves to a new batch linked by `retryOf`, rows the failed
- *   attempt committed count as duplicates, and the response is 201. If the first 64 KiB differ
- *   from the failed upload's, 409 instead.
+ *   attempt committed count as duplicates, and the response is 201. The new upload must match
+ *   every byte the failed attempt received (and, if that attempt had the whole file, end there
+ *   too); otherwise 409. This is checked before anything is written.
  */
 export async function runIngestionBatch(prisma: PrismaClient, input: RunIngestionInput): Promise<RunIngestionResult> {
   const { organizationId } = input;
@@ -267,9 +308,18 @@ export async function runIngestionBatch(prisma: PrismaClient, input: RunIngestio
       if (!same) throw keyReused(settled.id);
       throw new AppError(settled.errorCode as ErrorCode, settled.errorMessage ?? 'This upload failed.', { batchId: settled.id, replayed: true });
     }
-    // Interrupted, revoked or internal failure: the same upload may finish the job.
-    const head = await reader.readHead();
-    if (settled.headSha256 !== null && head !== settled.headSha256) throw keyReused(settled.id);
+    // Interrupted, revoked or internal failure: the same upload may finish the job, but only if it is
+    // byte-identical to everything the failed attempt received. A shared prefix (for example the
+    // first 64 KiB) is not enough.
+    if (settled.receivedBytes > 0 && settled.receivedSha256) {
+      const prefix = await reader.readPrefix(settled.receivedBytes, settled.fileSha256 !== null);
+      if (prefix !== settled.receivedSha256) throw keyReused(settled.id);
+    } else {
+      // The failed attempt committed nothing, so no rows of two files can be mixed; the early
+      // fingerprint is still compared when it exists.
+      const head = await reader.readHead();
+      if (settled.headSha256 !== null && head !== settled.headSha256) throw keyReused(settled.id);
+    }
     const created = await takeOverKey(prisma, input, key, settled.id);
     if (created) return ingest(prisma, input, reader, created, settled.id);
   }
@@ -382,13 +432,21 @@ async function ingest(
       }),
       fileName: input.fileName,
       limits: input.limits,
-      sink: createPrismaIngestionSink(prisma, { organizationId, batchId, guard: input.guard, onRetry: input.onRetry }),
+      sink: createPrismaIngestionSink(prisma, {
+        organizationId,
+        batchId,
+        guard: input.guard,
+        onRetry: input.onRetry,
+        received: () => reader.snapshot(),
+      }),
       chunkSize: input.chunkSize,
     });
     const finished = await transitionBatch(prisma, target, summary.rejected > 0 ? 'completed_with_errors' : 'completed', {
       ...countsFrom(summary),
       fileSha256: reader.fullSha ?? summary.fileSha256,
       headSha256: reader.headSha,
+      receivedBytes: reader.bytes,
+      receivedSha256: reader.fullSha ?? summary.fileSha256,
       completedAt: new Date(),
     });
     if (!finished) throw new BatchNotActiveError();
@@ -403,11 +461,14 @@ async function ingest(
     }
     // Counters are not touched here: the sink wrote them with each committed chunk. If this write
     // fails too (database down), the lease expires and the reconciler fails the batch instead.
+    const received = reader.snapshot();
     await transitionBatch(prisma, target, 'failed', {
       format: progress?.format ?? null,
       byteSize: reader.bytes,
       fileSha256: reader.fullSha,
       headSha256: reader.headSha,
+      receivedBytes: received.bytes,
+      receivedSha256: received.sha256,
       errorCode: failure.code,
       errorMessage: failure.message,
       completedAt: new Date(),

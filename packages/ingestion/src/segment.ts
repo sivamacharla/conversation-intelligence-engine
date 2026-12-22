@@ -1,4 +1,5 @@
 import type { SpeakerRole } from '@cie/contracts';
+import { maskAcrossTurns } from './cross-turn';
 import { mergeCounts, redactWithSpans, type RedactionCounts, type RedactionSpan } from './redact';
 import { isSpeakerRole, normalizeSpeaker } from './speakers';
 import { normalizeText } from './text';
@@ -118,12 +119,18 @@ export function buildSegments(turns: readonly RawTurn[], maxSegmentChars: number
   const segments: PreparedSegment[] = [];
   const redactionCounts: RedactionCounts = {};
   let cursor = 0;
-  for (const turn of turns) {
-    const normalized = normalizeText(turn.text);
-    if (!normalized) continue;
-    const redacted = redactWithSpans(normalized);
+  // Redact every turn first, then mask identifiers a speaker split across turns (L1).
+  const prepared = turns
+    .map((turn) => ({ turn, normalized: normalizeText(turn.text), speaker: normalizeSpeaker(turn.speakerLabel) }))
+    .filter((t) => t.normalized)
+    .map((t) => {
+      const redacted = redactWithSpans(t.normalized);
+      return { ...t, redacted: { speaker: `${t.speaker.role}:${t.speaker.label ?? ''}`, text: redacted.text, spans: redacted.spans, counts: redacted.counts } };
+    });
+  maskAcrossTurns(prepared.map((t) => t.redacted));
+  for (const { turn, redacted, speaker } of prepared) {
     mergeCounts(redactionCounts, redacted.counts);
-    const { role, label } = normalizeSpeaker(turn.speakerLabel);
+    const { role, label } = speaker;
     const pieces = splitPieces(redacted.text, maxSegmentChars, redacted.spans);
     pieces.forEach((piece, i) => {
       if (segments.length > 0) cursor += SEGMENT_JOINER.length;

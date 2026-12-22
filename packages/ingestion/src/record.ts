@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { RejectionCode } from '@cie/contracts';
 import type { IngestionLimits } from './limits';
-import { mergeCounts, redactText, type RedactionCounts } from './redact';
+import { luhnValid, mergeCounts, redactText, type RedactionCounts } from './redact';
 import { buildSegments } from './segment';
 import { normalizeSpeaker } from './speakers';
 import { collapseWhitespace, normalizeText } from './text';
@@ -44,6 +44,24 @@ function optionalMs(value: unknown, field: string): number | null {
   return value;
 }
 
+/** Issuer prefixes of the major card networks (Visa, Mastercard, Amex, Discover, Diners, JCB). */
+const CARD_PREFIX = /^(?:4|5[1-5]|2(?:2[2-9]|[3-6]\d|7[01]|720)|3[47]|3(?:0[0-5]|[68])|35(?:2[89]|[3-8]\d)|6(?:011|4[4-9]|5))/;
+
+/**
+ * True if an external_id contains a payment card number (13-19 digits, Luhn-valid, a card network
+ * prefix), a formatted SSN (123-45-6789) or a formatted US phone number (415-555-0134, 415.555.0134).
+ * Such an ID would be stored, indexed, listed and echoed in rejections unmasked, because it is the
+ * deduplication key (L2). Bare digit runs other than card numbers are allowed: numeric IDs are common.
+ */
+export function externalIdLooksSensitive(id: string): boolean {
+  for (const m of id.matchAll(/(?<!\d)\d(?:-?\d){12,18}(?!\d)/g)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (luhnValid(digits) && CARD_PREFIX.test(digits)) return true;
+  }
+  if (/(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/.test(id)) return true;
+  return /(?<!\d)(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}(?!\d)/.test(id);
+}
+
 function readExternalId(fields: Record<string, unknown>): string {
   const raw = fields.external_id;
   if (isBlank(raw)) throw new RowError('missing_field', 'external_id', 'external_id is required');
@@ -53,6 +71,14 @@ function readExternalId(fields: Record<string, unknown>): string {
       'invalid_external_id',
       'external_id',
       'external_id must be 1-128 characters: letters, digits, and . _ : - (starting with a letter or digit)',
+    );
+  }
+  if (externalIdLooksSensitive(value.trim())) {
+    // Thrown before the ID is recorded, so the rejection does not echo it either.
+    throw new RowError(
+      'invalid_external_id',
+      'external_id',
+      'external_id looks like a card, SSN or phone number; use an opaque identifier from the source system',
     );
   }
   return value.trim();

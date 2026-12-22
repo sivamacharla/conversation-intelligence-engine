@@ -57,7 +57,7 @@ pnpm lint
 pnpm typecheck
 pnpm test                 # unit tests in every package
 pnpm test:integration     # API + real PostgreSQL (creates and drops its own throwaway database)
-pnpm test:e2e             # Playwright in the installed Edge, against its own API, web server and throwaway database
+pnpm test:e2e             # Playwright against its own API, web server and throwaway database (CIE_E2E_BROWSER=msedge|chrome|chromium; default msedge, CI uses chromium)
 pnpm test:load            # opt-in load and timing checks; CIE_DB_RESTART_TEST=1 also restarts the local Postgres container
 pnpm build
 pnpm audit:deps

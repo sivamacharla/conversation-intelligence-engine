@@ -25,7 +25,8 @@ runIngestionBatch (packages/db)
         re-check uploader access ─► INSERT … ON CONFLICT DO NOTHING RETURNING, rows sorted
         by external_id ─► segments (with mask spans) for inserted rows ─► classify skipped
         rows (duplicate or external_id_conflict, stored as rejections) ─► write batch
-        counters + heartbeat WHERE status = 'processing' (fence: 0 rows → roll back)
+        counters + heartbeat + received-bytes fingerprint WHERE status = 'processing'
+        (fence: 0 rows → roll back)
    6. CAS → completed | completed_with_errors | failed (counters left as committed)
    ▼
 PostgreSQL 17 (pgvector image; extension enabled in milestone 2)
@@ -56,7 +57,7 @@ it unchanged.
 
 | Table | Key constraints |
 | --- | --- |
-| `ingestion_batches` | `UNIQUE (id, organization_id)`; `UNIQUE (organization_id, idempotency_key)`; FK `(retry_of_batch_id, organization_id)` → batch, `UNIQUE (retry_of_batch_id, organization_id)`; index `(status, heartbeat_at)`; CHECK accepted + duplicates + rejected ≤ total_rows; CHECK SHA-256 shape (file and head) |
+| `ingestion_batches` | `UNIQUE (id, organization_id)`; `UNIQUE (organization_id, idempotency_key)`; FK `(retry_of_batch_id, organization_id)` → batch, `UNIQUE (retry_of_batch_id, organization_id)`; index `(status, heartbeat_at)`; CHECK accepted + duplicates + rejected ≤ total_rows; CHECK SHA-256 shape (file, head, received); `received_bytes` + `received_sha256` written with each chunk (recovery identity) |
 | `ingestion_rejections` | FK `(batch_id, organization_id)` → batch |
 | `conversations` | `UNIQUE (organization_id, external_id)`; FK `(batch_id, organization_id)` → batch; CHECK segment_count > 0; CHECK hash shape |
 | `transcript_segments` | FK `(conversation_id, organization_id)` → conversation; `UNIQUE (conversation_id, segment_index)`; CHECK 0 ≤ char_start ≤ char_end; `redactions` JSONB mask spans (NULL before redact-v2) |

@@ -56,10 +56,15 @@ key that was already used gets depends on that key's batch:
 | failed for another reason (`ingestion_interrupted`, `authorization_revoked`, `internal_error`) | **recovery**: a new batch takes over the key (`retryOf` = the failed batch, which keeps the key in its audit record); rows the failed attempt committed count as duplicates; `201` | `409 idempotency_key_reused` |
 
 "Same file" is the SHA-256 of the whole upload when the earlier batch read the whole file. For a
-recovery, where the earlier upload may never have been fully received, only the first 64 KiB are
-compared; a file that matches there but differs later is processed as a new attempt and its rows
-are deduplicated as usual (`external_id_conflict` for changed rows). A key's batch never answers
-with success for a different or failed file.
+recovery, the earlier attempt may have stopped before receiving everything, so each batch records
+how many bytes it had received and the SHA-256 of exactly those bytes (written with every committed
+chunk). The retry must match **every byte the failed attempt received**; if that attempt had the
+whole file, the retry must also end there. A shared prefix such as the first 64 KiB is not enough.
+The comparison happens before the retry writes anything. If the failed attempt committed nothing,
+only its first-64-KiB fingerprint (when recorded) is compared, since no rows of two files can mix.
+Content the failed attempt never received cannot be compared; rows from it are deduplicated as usual
+(`external_id_conflict` for changed rows). A key's batch never answers with success for a different
+or failed file.
 
 ### Interrupted uploads and access changes
 
@@ -115,7 +120,7 @@ See [fixtures/README.md](../fixtures/README.md#input-schema).
 - `not_an_object`
 - `missing_field`
 - `invalid_field` (includes transcript timestamps that are not a valid time or go backwards)
-- `invalid_external_id`
+- `invalid_external_id` (includes IDs that contain a card number, a formatted SSN or a formatted phone number; the ID is not echoed)
 - `invalid_timestamp` (includes local times that do not exist or are ambiguous in the given zone, and offsets that contradict it)
 - `ambiguous_transcript`
 - `empty_transcript`

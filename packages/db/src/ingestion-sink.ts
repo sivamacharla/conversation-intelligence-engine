@@ -49,10 +49,18 @@ export interface RetryInfo {
   sqlState?: string;
 }
 
+/** How much of the upload the server has received, and the SHA-256 of exactly those bytes. */
+export interface ReceivedFingerprint {
+  bytes: number;
+  sha256: string | null;
+}
+
 export interface SinkOptions {
   organizationId: string;
   batchId: string;
   guard?: UploaderGuard;
+  /** Read at each commit and stored with the counters, so a recovery can be checked against it. */
+  received?: () => ReceivedFingerprint;
   maxAttempts?: number;
   onRetry?: (info: RetryInfo) => void;
 }
@@ -93,13 +101,22 @@ async function assertUploaderAllowed(tx: Prisma.TransactionClient, organizationI
 }
 
 /** Writes the batch counters and renews the lease, but only while this batch is still processing. */
-async function writeCounters(tx: Prisma.TransactionClient, organizationId: string, batchId: string, c: CommittedCounts): Promise<void> {
+async function writeCounters(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  batchId: string,
+  c: CommittedCounts,
+  received: ReceivedFingerprint | undefined,
+): Promise<void> {
+  const fingerprint = received?.sha256
+    ? Prisma.sql`, "received_bytes" = ${received.bytes}, "received_sha256" = ${received.sha256}`
+    : Prisma.empty;
   const updated = await tx.$executeRaw`
     UPDATE "ingestion_batches"
     SET "total_rows" = ${c.totalRows}, "accepted_count" = ${c.accepted}, "duplicate_count" = ${c.duplicates},
         "rejected_count" = ${c.rejected}, "segment_count" = ${c.segments},
         "redaction_counts" = ${JSON.stringify(c.redactionCounts)}::jsonb,
-        "heartbeat_at" = now(), "updated_at" = now()
+        "heartbeat_at" = now(), "updated_at" = now() ${fingerprint}
     WHERE "id" = ${batchId}::uuid AND "organization_id" = ${organizationId}::uuid AND "status" = 'processing'`;
   if (updated !== 1) throw new BatchNotActiveError();
 }
@@ -225,7 +242,7 @@ export function createPrismaIngestionSink(prisma: PrismaClient, options: SinkOpt
                 conflicts,
                 conflictsPersisted: true,
               };
-              if (project) await writeCounters(tx, organizationId, batchId, project(result));
+              if (project) await writeCounters(tx, organizationId, batchId, project(result), options.received?.());
               return result;
             },
             { maxWait: 10_000, timeout: 120_000 },
@@ -241,7 +258,7 @@ export function createPrismaIngestionSink(prisma: PrismaClient, options: SinkOpt
           prisma.$transaction(async (tx) => {
             if (guard) await assertUploaderAllowed(tx, organizationId, guard);
             await tx.ingestionRejection.createMany({ data: rejectionRows(rejections) });
-            if (committed) await writeCounters(tx, organizationId, batchId, committed);
+            if (committed) await writeCounters(tx, organizationId, batchId, committed, options.received?.());
           }),
         options,
       );

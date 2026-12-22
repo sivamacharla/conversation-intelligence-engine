@@ -5,7 +5,7 @@ export { splitLines } from './lines';
 export { normalizeHeader, parseCsv } from './parse-csv';
 export { parseJsonl } from './parse-jsonl';
 export { ingestStream, progressOf, type IngestionSummary, type IngestOptions } from './pipeline';
-export { normalizeRecord, type RecordResult } from './record';
+export { externalIdLooksSensitive, normalizeRecord, type RecordResult } from './record';
 export {
   luhnValid,
   mergeCounts,

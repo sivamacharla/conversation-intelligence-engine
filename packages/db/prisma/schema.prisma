@@ -142,6 +142,10 @@ model IngestionBatch {
   supersededIdempotencyKey String?      @map("superseded_idempotency_key") @db.VarChar(128)
   /// SHA-256 of the first 64 KiB of the upload, recorded early so an interrupted upload can be compared on retry.
   headSha256       String?              @map("head_sha256") @db.Char(64)
+  /// Bytes of the upload the server had received when the counters were last committed, and the
+  /// SHA-256 of exactly those bytes. A retry of an interrupted upload must match all of them.
+  receivedBytes    Int                  @default(0) @map("received_bytes")
+  receivedSha256   String?              @map("received_sha256") @db.Char(64)
   /// Renewed by the process ingesting the batch; a stale value means that process stopped.
   heartbeatAt      DateTime?            @map("heartbeat_at") @db.Timestamptz(3)
   retryOfBatchId   String?              @map("retry_of_batch_id") @db.Uuid

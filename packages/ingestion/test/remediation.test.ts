@@ -10,7 +10,7 @@ import { ingestStream } from '../src/pipeline';
 import { normalizeTimestamp } from '../src/timestamps';
 import { INVALID_UTF8_MARK, markInvalidUtf8 } from '../src/utf8';
 import { MemorySink } from './memory-sink';
-import { normalizeRecord } from '../src/record';
+import { externalIdLooksSensitive, normalizeRecord } from '../src/record';
 import { foldForMatching, redactText, redactWithSpans } from '../src/redact';
 import { buildSegments, splitPieces } from '../src/segment';
 import { isSpeakerLabel, isSpeakerRole, normalizeSpeaker } from '../src/speakers';
@@ -344,5 +344,74 @@ describe('PD1 duplicate JSON keys', () => {
       ['duplicate_key', 'transcript', 'object has a duplicate key "transcript"; each field may appear once'],
       ['duplicate_key', null, 'object has a duplicate key; each field may appear once'],
     ]);
+  });
+});
+
+describe('L1 identifiers split across one speaker\'s turns', () => {
+  const stored = (transcript: string) => accept({ transcript });
+
+  it.each([
+    ['card in two turns around an agent turn', 'Customer: the card is 4111 1111\nAgent: go on\nCustomer: 1111 1111', 'CARD', 2],
+    ['card read out in four turns', 'Customer: it is 4111\nAgent: ok\nCustomer: 1111\nAgent: yes\nCustomer: 1111\nAgent: and\nCustomer: 1111 thanks', 'CARD', 4],
+    ['phone in two turns', 'Customer: my number is 415 555\nAgent: mhm\nCustomer: 0134 if you need it', 'PHONE', 2],
+    ['SSN in two turns', 'Customer: ssn is 123-45\nAgent: and the rest\nCustomer: 6789.', 'SSN', 2],
+    ['card split between the customer and the agent reading it back', 'Customer: the card starts 4111 1111\nAgent: 1111 1111 is the rest?', 'CARD', 2],
+    ['card spread over customer and agent turns', 'Customer: 4111\nAgent: 1111\nCustomer: 1111\nAgent: 1111', 'CARD', 4],
+    ['full-width card halves', 'Customer: card \uFF14\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11\nAgent: go on\nCustomer: \uFF11\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11', 'CARD', 2],
+  ])('%s is masked in every piece', (_name, transcript, type, pieces) => {
+    const value = stored(transcript);
+    expect(value.transcriptText.replace(/\[[A-Z_]+\]/g, '').replace(/\D/g, '').length, value.transcriptText).toBeLessThan(4);
+    expect(value.redactionCounts[type as 'CARD']).toBe(pieces);
+    const spans = value.segments.flatMap((s) => s.redactions.map((r) => s.text.slice(r.start, r.end)));
+    expect(spans).toEqual(Array(pieces).fill(`[${type}]`));
+  });
+
+  it.each([
+    ['ordinary amounts', 'Customer: I paid 120\nAgent: ok\nCustomer: 45 more next week'],
+    ['non-identifier digits split between different speakers', 'Customer: my total is 4111 1111\nAgent: 1111 1112 is the reference?'],
+    ['a non-Luhn 16-digit total', 'Customer: reference 4111 1111\nAgent: go on\nCustomer: 1111 1112'],
+    ['a number followed by words', 'Customer: order 4111 1111\nAgent: ok\nCustomer: items 1111 1111'],
+  ])('%s are left alone', (_name, transcript) => {
+    const value = stored(transcript);
+    expect(value.redactionCounts).toEqual({});
+    expect(value.transcriptText).toBe(normalizeText(parseTranscriptText(transcript).map((t) => t.text).join('\n')));
+  });
+
+  it('keeps segment offsets exact after masking across turns', () => {
+    const value = stored('Customer: card 4111 1111\nAgent: go on, and your email a@example.org\nCustomer: 1111 1111 done');
+    for (const segment of value.segments) {
+      expect(value.transcriptText.slice(segment.charStart, segment.charEnd)).toBe(segment.text);
+      for (const r of segment.redactions) expect(segment.text.slice(r.start, r.end)).toBe(`[${r.type}]`);
+    }
+    expect(value.redactionCounts).toEqual({ CARD: 2, EMAIL: 1 });
+  });
+});
+
+describe('L2 external_id that looks like PII is rejected without being echoed', () => {
+  it.each(['4111111111111111', '4111-1111-1111-1111', 'call-5555555555554444', '123-45-6789', 'id-123-45-6789', '415-555-0134', '415.555.0134', '1-415-555-0134'])(
+    '"%s" is refused',
+    (id) => {
+      expect(externalIdLooksSensitive(id)).toBe(true);
+      const result = normalizeRecord({ rowNumber: 3, fields: { external_id: id, started_at: '2026-10-01T10:00:00Z', transcript: 'Agent: Hi' } }, DEFAULT_LIMITS);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.rejection).toMatchObject({ code: 'invalid_external_id', field: 'external_id', externalId: null });
+        expect(result.rejection.message).not.toContain(id);
+      }
+    },
+  );
+
+  it.each([
+    'conv-000123',
+    'smoke-000001',
+    '4155550134', // bare numeric IDs are allowed (only formatted phone numbers are refused)
+    '4111111111111112', // 16 digits, not Luhn-valid
+    '9111111111111111', // Luhn-valid but no card network prefix
+    '2026-10-01-001',
+    'e1a8b7a2-9f3c-4c56-8f1e-6a1d2b3c4d5e',
+    'ticket:2024.17',
+  ])('"%s" is accepted', (id) => {
+    expect(externalIdLooksSensitive(id)).toBe(false);
+    expect(accept({ external_id: id, transcript: 'Agent: Hi' }).externalId).toBe(id);
   });
 });

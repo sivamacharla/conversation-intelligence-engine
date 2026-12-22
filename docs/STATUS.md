@@ -11,13 +11,15 @@ run passed on GitHub (125 unit + 57 integration tests).
 An adversarial audit ([docs/audit/milestone-1-edge-audit.md](audit/milestone-1-edge-audit.md)) found
 17 defects (D1-D17) and 6 policy questions. All were fixed or decided; details, test changes and
 measurements are in [docs/audit/milestone-1-remediation.md](audit/milestone-1-remediation.md).
+Commit `5ffc375` failed CI on the 5 L1/L2 tests; L1, L2 and an exact recovery-identity check were
+fixed afterwards (2026-12-22, not yet committed).
 
 | Command | Result (2026-12-21) |
 | --- | --- |
 | `pnpm lint` / `pnpm typecheck` / `pnpm build` | exit 0 |
-| `pnpm -r --no-bail test` | 253 tests: 248 passed, 5 failed (documented limitations L1/L2, kept red by design) |
-| `pnpm test:integration` | 96 tests: 94 passed, 2 failed (L2) |
-| `pnpm test:e2e` | 9 passed (new: Playwright in the installed Edge) |
+| `pnpm test` | 281 passed (2026-12-22, after the L1/L2 and review fixes; before them 248 of 253 with the 5 L1/L2 tests red) |
+| `pnpm test:integration` | 102 passed (before: 94 of 96, the 2 L2 tests red) |
+| `pnpm test:e2e` | 9 passed in Edge and 9 in Chrome locally; CI is set up to use Playwright's Chromium (not run there yet) |
 | `CIE_DB_RESTART_TEST=1 pnpm test:load` | 4 passed (overlap load, cancel, throughput, real PostgreSQL restart) |
 | `pnpm audit:deps` | exit 1: the same 2 Prisma CLI advisories |
 | The 182 original tests on their own | 125 + 57 passed |
@@ -121,7 +123,7 @@ The sections below are the 2026-12-20 record for commit `6d215d5`.
 
 - The browser console logs one expected 401 from the session check while signed out.
 - **No Playwright E2E yet** (milestone 4). The UI was verified by hand, as described above.
-- **CI** ran on GitHub for `6d215d5` and passed. It does not run the new browser or load suites yet.
+- **CI** ran on GitHub for `6d215d5` and passed; `5ffc375` failed on the 5 L1/L2 tests (fixed locally since). The workflow now also runs the browser tests in Playwright's Chromium; that step has not run on GitHub yet. The load suite and the Docker restart test stay opt-in.
 - Prisma CLI advisories, in-memory rate limits, demo-only auth, no session cleanup, synchronous
   ingestion: see [SECURITY.md](SECURITY.md#known-gaps).
 - **Test databases.** Prisma 6 blocks `prisma migrate reset` when an AI agent runs it and asks for

@@ -141,11 +141,54 @@ Net: roughly 10-20 % slower per large upload in exchange for durable counters, f
 spans; overlapping uploads are faster in practice because none fail and retry.
 
 
+## Review fixes (2026-12-22): CI, L1, L2, recovery identity, browser tests in CI
+
+**CI failure.** Commit `5ffc375` failed both GitHub Actions runs: `pull_request` (PR #1,
+`m1-remediation`, run 50959128744) and `push` (`main`, run 50959367644). `gh run view --log-failed`
+and a search of the full logs for every error and warning show one cause only: `pnpm test` failed on
+the 5 L1/L2 tests in `packages/ingestion/test/audit-regressions.test.ts`, with the same assertion
+messages as on Windows. Install (`--frozen-lockfile`), lint and typecheck passed on Ubuntu;
+integration, build and audit were skipped by the failing step, so they had never run on Ubuntu.
+Nothing was Ubuntu-specific, lockfile-related or caused by the Postgres service, environment
+variables or timing. The fix is in the implementation; no test was skipped, marked or relaxed.
+
+| Item | Change | Verified by |
+| --- | --- | --- |
+| L1 | `cross-turn.ts`: after per-turn redaction, digit runs are joined along each speaker's own turns and along adjacent turns of any speakers; if they form a Luhn-valid card (13-19 digits), a 3-2-4 SSN or a 3-3-4 phone number, every piece is masked in its own turn with its own span. Speakers, offsets and spans are preserved | ING-04b; `remediation.test.ts` (ingestion): 7 masked cases (same speaker, four turns, customer + agent, phone, SSN, full-width), 4 untouched cases, offsets; API test: stored speakers, spans and offsets, card not reassemblable |
+| L2 | `record.ts` `externalIdLooksSensitive`: a card number (Luhn + network prefix), formatted SSN or formatted US phone number in `external_id` → `invalid_external_id`, raised before the ID is recorded | ING-05 ×4, INT-11 ×2; 16 ID cases (8 refused, 8 accepted); API test: the 4 IDs are absent from upload responses, rejections and batch APIs, the conversation list, a dump of every table, and the logs (JSONL and CSV); opaque IDs, including bare numeric ones, still deduplicate |
+| Recovery identity | New migration `20261222000000_received_fingerprint`: `received_bytes` and `received_sha256` (bytes received when the counters were committed, and their SHA-256), written in every chunk transaction. A retry of a failed batch must match every received byte (and end there if the whole file was received), checked before anything is written | 3 new integration tests: files sharing the first 64 KiB (and more) but differing later → 409, original still recovers; a longer file that starts with a fully received original → 409; one changed character past 64 KiB inside the received bytes of an upload aborted mid-transfer → 409. All 3 **fail on the previous head-only logic** (checked by running them against the committed service file) and pass now |
+| Browser tests in CI | `playwright.config.ts`: `CIE_E2E_BROWSER` = `msedge` (default, local), `chrome`, or `chromium` (Playwright's own build). CI installs Chromium with `--with-deps` and runs `pnpm test:e2e` with `CIE_E2E_BROWSER=chromium`; traces are kept as an artifact on failure. The Docker restart test stays opt-in (`CIE_DB_RESTART_TEST=1`) because it restarts a local container | Locally: Edge 9/9, Chrome 9/9; an invalid value fails with a clear error. The Chromium-on-Ubuntu path is **not verified yet**: it runs only on GitHub Actions |
+
+Test changes in this round (existing tests): the "fresh migration" list in
+`conversations-state.test.ts` gained `20261222000000_received_fingerprint` (still exact). One of my
+own uncommitted L1 tests had asserted that a card split between a customer and an agent is left
+alone; that case is now masked by design, so the test expects masking and the "left alone" case uses
+non-identifier digits.
+
+### Results (commands actually run, 2026-12-22, Windows 11)
+
+| Command | Result |
+| --- | --- |
+| `corepack pnpm install --frozen-lockfile --offline` | exit 0 |
+| `corepack pnpm lint` / `typecheck` / `build` | exit 0 (API bundle 113.46 KB; web JS unchanged, 423.99 KB / 130.14 KB gzip) |
+| `corepack pnpm test` | exit 0: **281 passed** (observability 10, contracts 12, ingestion 240, db 4, evals 7, web 4, api 4) |
+| `corepack pnpm test:integration` | exit 0: **102 passed** (5 files, 56.8 s) |
+| `corepack pnpm test:e2e` (Edge) | exit 0: **9 passed** |
+| `CIE_E2E_BROWSER=chrome corepack pnpm test:e2e` | exit 0: **9 passed** |
+| `CIE_DB_RESTART_TEST=1 corepack pnpm test:load` | exit 0: **4 passed**. Overlap: 40/40 uploads 201, 0 deadlocks. Cancel: batch failed 276 ms after the abort. Throughput: 10,000 rows median 8,097 ms (1,235 rows/s), 4 × 2,500 concurrent 3,063 ms. Restart: 503 during the outage, interrupted batch failed with 250 committed and counted, same-key retry 201, 600 rows once |
+| `corepack pnpm audit:deps` | exit 1: the same 2 Prisma CLI advisories (report-only in CI) |
+
+The original 182 tests are part of these runs and all pass.
+
 ## Remaining limitations
 
-- **L1** (card number split across speaker turns) and **L2** (`external_id` not masked) are
-  documented limitations that were not in scope; their 5 audit tests still fail by design.
-- Recovery compares only the first 64 KiB of an interrupted upload.
+- Cross-turn masking (L1) does not join a piece that is followed by words in its turn, or a number
+  broken by words inside one turn.
+- A phone number used as a bare numeric `external_id` (`4155550134`) is still accepted; only
+  formatted phone numbers and SSNs, and card numbers, are refused.
+- A recovery cannot compare bytes the failed attempt never received, and it buffers up to the
+  received length (at most the upload limit) in memory before writing.
+- The bundled-Chromium browser run is configured for GitHub Actions but has not run there yet.
 - An interrupted batch is failed only after its lease (default 30 s); a retry inside that window gets
   `409 idempotency_request_in_progress`.
 - An expired session does not stop an upload that started while it was valid (only revocation does).

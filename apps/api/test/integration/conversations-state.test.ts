@@ -175,12 +175,13 @@ describe('fresh migration', () => {
   it('the test database was rebuilt from the committed migrations alone', async () => {
     const rows = await db().$queryRaw<Array<{ migration_name: string; finished_at: Date | null }>>`
       SELECT migration_name, finished_at FROM _prisma_migrations ORDER BY migration_name`;
-    // Remediation added two migrations (ingestion_recovery, segment_redaction_spans); the list is still exact.
+    // Remediation added three migrations (ingestion_recovery, segment_redaction_spans, received_fingerprint); the list is still exact.
     expect(rows.map((r) => r.migration_name)).toEqual([
       '20261220000000_init',
       '20261220000100_agent_run_batch_tenant_fk',
       '20261221000000_ingestion_recovery',
       '20261221000100_segment_redaction_spans',
+      '20261222000000_received_fingerprint',
     ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);
   });
