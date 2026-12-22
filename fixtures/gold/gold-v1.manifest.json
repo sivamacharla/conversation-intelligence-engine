@@ -1,0 +1,12 @@
+{
+  "version": "gold-v1",
+  "cases": 33,
+  "sha256": "1855a2cf7e38c9f647dcf6b096dd650bc607816b1eb27748fe4a95f0e29766ad",
+  "labelledBy": "AI-drafted (Claude, during development of this repository)",
+  "review": {
+    "status": "unreviewed",
+    "reviewers": [],
+    "reviewedAt": null,
+    "notes": "Labels have not been reviewed by a person yet. Follow fixtures/gold/README.md, then set status to reviewed with reviewer names and the date."
+  }
+}
