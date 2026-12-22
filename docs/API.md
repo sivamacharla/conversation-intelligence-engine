@@ -1,4 +1,4 @@
-# API (milestones 1 and 2)
+# API (milestones 1 to 3)
 
 Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through the Vite proxy on
 `http://localhost:5190`.
@@ -40,6 +40,27 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/v1/analysis/topics/:id/conversations` | `analysis:read` | Conversations assigned to a topic (any rank), with status, confidence and the extracted issue |
 | GET | `/v1/analysis/conversations/:id/extraction` | `analysis:read` | Newest extraction: fields with review state, critic verdict and exact evidence; `404` if never analysed |
 | POST | `/v1/analysis/tasks/:id/replay` | `analysis:admin` (admin) | Puts a dead-lettered task back in the queue while its run is still running; otherwise `409` |
+| POST | `/v1/ingestion/jobs` | `ingestion:create` | Asynchronous upload: stores the file, queues a job, `202` with the job. `429` while 5 jobs are waiting for the organization. See below |
+| GET | `/v1/ingestion/jobs/:id` | `ingestion:read` | Job status, attempts, batch id once done; `404` for another tenant |
+| GET | `/v1/intelligence/overview` | `analysis:read` | Exact SQL analytics for a window: coverage, topic trends, sentiment, resolution and complaint rates by group, weekly counts. See below |
+| POST | `/v1/chat/threads` | `chat:use` (every role) | New chat thread (`201`) |
+| GET | `/v1/chat/threads` | `chat:use` | The caller's own threads only |
+| GET | `/v1/chat/threads/:id` | `chat:use` | A thread with its messages; `404` unless it is the caller's |
+| POST | `/v1/chat/threads/:id/messages` | `chat:use` | Ask a question; rate-limited (default 20/min). See below |
+| POST | `/v1/insights/generate` | `actions:propose` (admin, analyst) | Derives insights from the overview for a window; idempotent per insight |
+| GET | `/v1/insights` | `analysis:read` | Insights, newest first |
+| POST | `/v1/insights/:id/propose` | `actions:propose` | The planner proposes one allowlisted mock action; the validator checks it (`201`, `409` if one is already open) |
+| GET | `/v1/actions` | `analysis:read` | Proposals, optional `status` filter |
+| GET | `/v1/actions/:id` | `analysis:read` | Proposal with its insight, validation, execution and audit trail |
+| POST | `/v1/actions/:id/approve` | `actions:approve` (admin, approver) | `pending_approval → approved`; repeating it returns `"replayed": true`; after the deadline the proposal expires (`409`) |
+| POST | `/v1/actions/:id/reject` | `actions:approve` | Needs `{ "note" }` |
+| POST | `/v1/actions/:id/cancel` | `actions:approve` | From `pending_approval`, `approved` or `failed` |
+| POST | `/v1/actions/:id/retry` | `actions:approve` | From `failed` (at most 3 attempts in all) |
+| POST | `/v1/feedback` | `analysis:read` | Feedback on an extraction field, topic assignment, insight or chat answer (`201`); one per user and target, updated in place |
+| GET | `/v1/feedback/summary` | `analysis:read` | Feedback by output type and producing prompt/model version, with a 95% interval |
+| GET | `/v1/feedback/export` | `analysis:admin` | Extraction-field feedback as JSON lines, for building an evaluation set |
+| GET | `/v1/prompts` | `analysis:read` | Every prompt version with a SHA-256 of its text (no prompt text) |
+| GET | `/v1/ops/metrics` | `analysis:admin` | Measured LLM calls, tokens, cost and latency; task throughput and retries; queue depth; this process's request latency. `window` = `1h`, `24h` (default) or `7d` |
 
 ### Upload responses
 
@@ -125,6 +146,92 @@ have `status` (`present`, `not_mentioned`, `explicitly_none`), `value`, `review`
 `needs_review`, `rejected`), `reasons` (codes), `critic` (`pass`/`fail`/`uncertain` with a reason code)
 and `evidence`: `{ segmentId, segmentIndex, start, end, quote }` where
 `segment.text.slice(start, end) === quote` (UTF-16 code units).
+
+### Asynchronous uploads
+
+`POST /v1/ingestion/jobs` takes the same multipart body as `/v1/ingestion/batches`. The file is
+streamed to disk (hashed and size-checked on the way, so memory stays flat) and recorded as a queued
+job; the worker ingests it with the normal ingestion service and removes the file. Poll
+`GET /v1/ingestion/jobs/:id` until `status` is `completed` or `failed`, then read the batch.
+
+- Backpressure: at most 5 queued or running jobs per organization (`429 rate_limited`), counted
+  under a per-organization lock.
+- `Idempotency-Key`: the same key and file return the existing job (`200`, `"replayed": true`); the
+  same key with a different file is `409`.
+- The uploader's role is re-checked in every write transaction: if their access is removed before
+  the worker runs, the job fails with `authorization_revoked` and nothing is written.
+- File problems (`invalid_file`, too large, wrong type) fail at once; infrastructure errors are
+  retried (3 attempts in all). A worker that dies mid-job is detected by its stopped heartbeat and
+  the job is queued again; the batch is idempotent on the job id, so it is never ingested twice.
+- The stored path is never returned. The API and worker must share the storage directory
+  (`INGEST_STORAGE_DIR`, default the OS temp directory); see SECURITY.md.
+
+### Intelligence overview
+
+`GET /v1/intelligence/overview?from=…&to=…[&product=…][&region=…][&minSupport=10][&taxonomyVersionId=…]`
+
+- `from`/`to` are ISO instants; `to` must be after `from`, at most 366 days apart. The previous window
+  is the same length immediately before `from`.
+- Every rate is `{ numerator, denominator, rate, low, high, sufficient }` (95% Wilson interval);
+  `sufficient` is false below `minSupport`, and such groups are never compared, ranked or called a
+  trend.
+- Group comparisons are each group against all others together (Newcombe interval for the
+  difference, pooled z-test), with warnings: `below_minimum_support`, `unequal_group_sizes`,
+  `difference_not_significant`, `reverses_within_strata` (Simpson's paradox across the other
+  dimension).
+- `basis` says where a number comes from: `metadata` (upload data), `verified_extraction` (claims
+  whose evidence the critic checked) or `all_extractions` (topic counts, verified or not).
+- A topic trend is `rising` or `falling` only when the change is significant and both windows reach
+  the minimum support; otherwise `stable` or `insufficient_data`.
+- Queries run in a read-only transaction with a statement timeout.
+
+### Chat
+
+`POST /v1/chat/threads/:id/messages` with `{ "question": "…" }` (1-1,000 characters).
+
+The planner (model) may only choose from five read-only tools with strict, typed arguments:
+`topic_overview`, `rate_by_group`, `compare_windows`, `find_evidence`, `search_transcripts`. Each runs
+fixed, parameterised SQL scoped to the caller's organization in a read-only transaction with a
+timeout and a result limit. No SQL written by a model is ever executed. The composer's answer is
+checked: every number must equal a figure the tools returned, and every citation (`[r1]` for a tool
+result, `[e1]` for a quote) must exist. If the check fails, the answer falls back to the tool
+summaries (`fallback_used`) or reports `failed`.
+
+Response: `{ "message": { id, role, content, status, toolResults, citations, flags, createdAt },
+"usage": { requests, inputTokens, outputTokens, estimated } }`. `status` is `answered`,
+`insufficient_evidence` (the data does not reach the minimum support), `declined` (asks to change
+data, contact anyone, reveal personal data, or is out of scope) or `failed`. At most four model
+requests per question. Every model call is written to the call ledger (`llm_calls`, with no run).
+
+### Actions
+
+Allowlisted types only, all against mock systems: `support_ticket`, `internal_task`,
+`sales_coaching`. Payloads are strict schemas (no free-form URLs, teams from a fixed list). The
+validator refuses unknown types, invalid payloads, instruction-like text, anything that promises or
+moves money, proposals resting only on quotes flagged as possible injection, and coaching topics that
+do not match the insight. A refused proposal is stored as `rejected_by_validator` and can never be
+approved.
+
+`proposed → validated → pending_approval → approved → executing → executed`, with `rejected`,
+`expired`, `cancelled` and `failed` (retry or cancel). Every transition is compare-and-set and writes
+an append-only audit event in the same transaction. Approval writes one outbox event; the worker
+executes at most once per proposal (unique execution row, unique mock ticket per proposal), so
+repeated approvals and replayed queue messages create one ticket. Approvals expire after 72 hours;
+the worker's reconciler expires overdue proposals.
+
+### Feedback
+
+`POST /v1/feedback`:
+
+```json
+{ "targetType": "extraction_field", "targetId": "<extraction id>", "field": "sentiment", "verdict": "incorrect", "correctedValue": "negative", "note": "optional" }
+```
+
+`targetType` is `extraction_field` (needs `field`), `topic_assignment`, `insight` or `chat_message`
+(only the caller's own answers). `verdict` is `correct`, `incorrect`, `unsupported` or `helpful`;
+`correctedValue` only with `incorrect`. The stored row records the prompt version, provider and model
+that produced the target. Corrections and notes are redacted like transcript text. Nothing is
+retrained or changed automatically.
 
 ### Search
 

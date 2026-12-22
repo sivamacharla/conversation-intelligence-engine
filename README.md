@@ -4,7 +4,9 @@ An open-source TypeScript system that turns customer-conversation transcripts in
 intelligence. Milestone 1 (secure ingestion of CSV/JSONL transcripts with PII masking, deduplication,
 tenant isolation and a conversation explorer) and milestone 2 (a custom agent runtime that discovers
 topics and extracts evidence-backed facts, run by a durable Redis/BullMQ worker) are built.
-Analytics, insights and actions come later (see [docs/PLAN.md](docs/PLAN.md)).
+Milestone 3 (exact analytics, evidence-backed chat, human-approved actions and feedback) is
+built and in review; production readiness is milestone 4
+(see [docs/PLAN.md](docs/PLAN.md)).
 
 > **Independent portfolio project.** It is not made by, endorsed by, or connected to any company.
 > Every transcript, person, phone number and company in this repository is synthetic.
@@ -40,6 +42,22 @@ What is real today is listed in [docs/STATUS.md](docs/STATUS.md), with the comma
   backoff, dead-lettering, cancellation, recovery of lost queue messages and graceful shutdown.
 - **Providers.** A deterministic mock by default (no keys, no cost). OpenAI and Amazon Bedrock adapters
   are opt-in behind the same interface, with per-run budgets enforced across workers.
+- **Insights with honest statistics (milestone 3).** Topic trends, sentiment, complaint and resolution
+  rates by product and region, computed from exact SQL counts. Every rate shows its numerator,
+  denominator and 95% interval; groups below a minimum support are not compared; differences are
+  tested for significance, with warnings for unequal group sizes and Simpson's paradox. Facts,
+  critic-verified claims and unverified classifications are labelled apart.
+- **Chat that cites its data.** Questions are answered with five read-only, typed tools over fixed SQL
+  (no model-written SQL). Every number in an answer must match a figure the tools returned and every
+  citation must point to a real result or transcript quote; otherwise the answer says so.
+- **Actions need a person.** An agent proposes a follow-up (mock ticket, internal task or coaching note);
+  code validates it (no money, no instruction-like text); only an approver can approve; the worker runs
+  it once; every step is in an append-only audit trail.
+- **Feedback and versions.** Feedback on fields, insights and answers is stored with the prompt and model
+  version that produced them; quality per version is reported. Nothing retrains automatically.
+- **Operations.** Measured model calls, tokens, cost, latency, task throughput and queue depth; optional
+  OpenTelemetry traces from the API through the queue into the worker; large uploads can go through
+  the worker (`POST /v1/ingestion/jobs`).
 - **Seeded synthetic data.** A deterministic generator produces 100/1,000/10,000-row datasets with
   ground-truth labels and planted edge cases (prompt injection, noise, multilingual text, duplicates,
   invalid rows, and a planted billing trend).
@@ -62,7 +80,9 @@ pnpm worker                     # analysis worker (second terminal); mock provid
 Without Redis, `pnpm worker:drain` processes pending analysis tasks once in-process.
 
 Open http://localhost:5190 and sign in as a demo user. The **Harborview analyst** can upload and
-start analysis runs (Analysis page). The **viewer** can only read. **Cedar Ridge** is a second tenant that cannot see Harborview's data.
+start analysis runs (Analysis page), see Insights, ask questions (Ask) and propose actions. The
+**approver** decides on proposals (Actions), the **admin** also sees Operations, and the **viewer** can
+only read and ask. **Cedar Ridge** is a second tenant that cannot see Harborview's data.
 
 To try larger files, run `pnpm fixtures:generate`. It writes the 100/1,000/10,000-row datasets to
 `fixtures/generated/`, which you can upload from the Ingestion page.
@@ -77,6 +97,7 @@ pnpm test:integration     # API + PostgreSQL, and the worker + PostgreSQL + Redi
 pnpm test:e2e             # Playwright against its own API, web server and throwaway database (CIE_E2E_BROWSER=msedge|chrome|chromium; default msedge, CI uses chromium)
 pnpm test:load            # opt-in load and timing checks; CIE_DB_RESTART_TEST=1 also restarts the local Postgres container
 pnpm eval:check           # mock evaluation on synthetic data; fails on broken invariants (report in eval-results/)
+pnpm eval:gold            # 33-case gold set (mock provider); precision/recall/F1, grounding, abstention; labels not yet human-reviewed
 pnpm --filter @cie/agents mutation   # Stryker mutation testing of the agent validators and loop
 pnpm build
 pnpm audit:deps
@@ -88,17 +109,17 @@ Property and fuzz tests run with `pnpm test`; `CIE_FUZZ_RUNS=3000` runs more cas
 
 | Path | Contents |
 | --- | --- |
-| `apps/api` | Fastify API: auth, tenant and role guards, ingestion and conversation endpoints |
+| `apps/api` | Fastify API: auth, tenant and role guards, ingestion, conversations, analysis, intelligence, chat, actions, feedback, ops metrics, request tracing |
 | `apps/web` | React + Vite UI |
 | `apps/worker` | Outbox relay, BullMQ consumer, task runner, reconciler, graceful shutdown |
-| `packages/agents` | Agent runtime, discovery/extraction/critic agents, validators, generator-critic loop, mock rules |
+| `packages/agents` | Agent runtime, discovery/extraction/critic agents, chat planner and composer, action planner and validator, generator-critic loop, mock rules |
 | `packages/providers` | Provider interface, mock, OpenAI and Bedrock adapters, retries, budgets, call metadata |
 | `packages/contracts` | Zod DTOs, error codes, state machines (shared by API and web) |
 | `packages/ingestion` | Format detection, streaming parsers, normalisation, segmentation, redaction |
 | `packages/db` | Prisma schema, SQL migrations, tenant-scoped queries, ingestion sink, seed |
-| `packages/observability` | pino logger with credential redaction and PII scrubbing |
-| `packages/evals` | Seeded synthetic dataset generator and the mock evaluation harness |
-| `fixtures/` | Committed synthetic smoke dataset (see [fixtures/README.md](fixtures/README.md)) |
+| `packages/observability` | pino logger with credential redaction and PII scrubbing, trace context helpers, opt-in OpenTelemetry SDK setup, request metrics |
+| `packages/evals` | Seeded synthetic dataset generator, the mock evaluation harness and the gold-set evaluator |
+| `fixtures/` | Committed synthetic smoke dataset and the gold evaluation set (see [fixtures/README.md](fixtures/README.md), [fixtures/gold/README.md](fixtures/gold/README.md)) |
 | `docs/` | Plan, status, architecture, security, API, ADRs |
 
 
@@ -110,6 +131,7 @@ Property and fuzz tests run with `pnpm test`; `CIE_FUZZ_RUNS=3000` runs more cas
 - [docs/API.md](docs/API.md): endpoints and error format.
 - [docs/ADRs](docs/ADRs): architecture decision records.
 - [docs/audit](docs/audit): the milestone 1 adversarial audit and its remediation report.
+- [docs/reports](docs/reports): engineering and QA reports for each round.
 
 ## License
 

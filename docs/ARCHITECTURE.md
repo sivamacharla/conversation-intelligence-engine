@@ -1,4 +1,4 @@
-# Architecture (milestones 1 and 2)
+# Architecture (milestones 1 to 3)
 
 Milestone 1 (ingestion) is described first; the analysis engine added in milestone 2 follows in
 [Analysis engine (milestone 2)](#analysis-engine-milestone-2).
@@ -198,10 +198,63 @@ foreign key.
 
 ### Observability
 
-Spans: `agent <name>` per agent step and `llm <purpose>` per provider request, through
-`@opentelemetry/api`. They are no-ops unless an OpenTelemetry SDK is registered; no SDK or exporter
-ships with the project, and the API and queue are not instrumented yet. Span attributes and logs
-carry ids, purposes, counts and error kinds, never prompts, answers or transcript text.
+- **Traces.** The API opens one SERVER span per request (`<METHOD> <route template>`, status code,
+  organization slug; never the URL, query string or body) and continues an incoming W3C
+  `traceparent`. Work it hands to the worker (analysis tasks, ingestion jobs) stores that
+  traceparent in the outbox payload; the worker runs each job in a CONSUMER span whose parent is the
+  request span, and agent (`agent <name>`) and model (`llm <purpose>`) spans nest under it. Spans are
+  no-ops until `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, which registers the OpenTelemetry trace
+  SDK with an OTLP/HTTP exporter in each process (`packages/observability/src/otel.ts`). Retries
+  re-announced by the reconciler do not carry the original trace.
+- **Metrics.** `GET /v1/ops/metrics` (admin): model calls, failures by kind, tokens (marked when
+  estimated), cost from configured prices and latency percentiles from the `llm_calls` ledger (every
+  call: analysis runs, chat answers and action proposals); task throughput, retries and duration from
+  `agent_tasks`; queue depth from the outbox; and this API process's request counts and p50/p95/p99
+  over a bounded window. All measured, none estimated.
+- **Logs.** One line per request (method, route template, status, duration, organization). Logs and
+  span attributes carry ids, purposes, counts and error kinds, never prompts, answers or transcript text.
+
+## Milestone 3: intelligence, chat, actions and feedback
+
+```text
+             analytics (exact SQL)                 chat                         actions
+  conversations ─┐                     question → planner (model, ≤3 calls)   insight → planner (model)
+  extractions  ──┼─ windowCells() ──┐     │ typed args, validated              │ allowlisted type + strict payload
+  assignments  ──┘   one grouped    │     ▼                                    ▼
+                     read-only      │  5 read-only tools (fixed SQL)        validator (code)
+                     query          │     │ facts + evidence                   │ refused → rejected_by_validator
+                                    ▼     ▼                                    ▼
+                    rates + intervals   composer (model) → checkAnswer       pending_approval ── person (approver)
+                    comparisons         numbers ∈ facts, citations known       │ approve: outbox event
+                    trends (tests)        │ fail → fallback / failed           ▼
+                    → overview API        ▼                                  worker: execute once → mock ticket
+                    → insights          answer + sources + feedback          audit_events (append-only)
+```
+
+- **Analytics** (`packages/db/src/intelligence/analytics.ts`). One grouped SQL query per window
+  returns cells (topic × product × region × week) with exact counts: population, analysed, verified
+  topics, sentiment and resolution claims and their verified values, complaints. Everything else
+  (rates, Wilson intervals, Newcombe differences, z-tests, Simpson checks, trends) is computed in
+  code from those counts (`packages/contracts/src/stats.ts`), so every number traces to a count.
+- **Chat** (`packages/agents/src/chat`, `packages/db/src/intelligence/chat.ts`). The model never
+  sees the database: it picks tools and writes prose. Tool results carry the facts (numbers) the
+  composer may use and the quotes it may cite; `checkAnswer` enforces both.
+- **Actions** (`packages/agents/src/actions.ts`, `packages/db/src/intelligence/actions.ts`). The
+  planner proposes; deterministic code validates; only a person with `actions:approve` can approve;
+  the worker executes against mock tables. Text in transcripts cannot cause execution: a proposal
+  needs an approval row from a user, and instruction-like or financial text is refused before that.
+- **Feedback** is stored with the producing prompt version, provider and model; `/v1/prompts`
+  publishes a SHA-256 per prompt, and analysis runs record the prompt versions they used. Quality
+  per version comes from feedback; nothing retrains automatically.
+- **Asynchronous ingestion** (`packages/db/src/ingestion-jobs.ts`). Upload → file on disk → job +
+  outbox event → worker streams the file through the normal ingestion service → file removed.
+  Heartbeat, stale-job recovery, lost-message re-announcement and bounded retries.
+
+Schema additions: migrations `20261224000000_reliability` (cost columns, model confidence, topic
+evidence with a FK that forces evidence to cite its own conversation), `20261224000100_intelligence`
+(chat, insights, proposals, executions, mock tickets, append-only `audit_events` enforced by
+triggers, feedback, ingestion jobs) and `20261224000200_llm_calls_outside_runs` (ledger rows for
+chat and action calls).
 
 ## Decisions
 
