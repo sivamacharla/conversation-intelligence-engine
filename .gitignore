@@ -17,3 +17,5 @@ fixtures/generated/
 eval-results/
 test-results/
 playwright-report/
+.stryker-tmp/
+reports/
