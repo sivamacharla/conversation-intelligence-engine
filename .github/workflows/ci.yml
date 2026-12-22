@@ -67,7 +67,7 @@ jobs:
       - name: Gold evaluation (mock; safety invariants gated, accuracy reported)
         id: gold
         if: always() && steps.eval.outcome != 'skipped'
-        run: pnpm eval:gold
+        run: pnpm eval:gold && pnpm eval:heldout
       - name: Keep the evaluation report
         # Also when the eval fails, but not when an earlier step failed and it never ran.
         if: always() && steps.eval.outcome != 'skipped'
@@ -99,3 +99,31 @@ jobs:
         # path) and need the Prisma 7 upgrade; see docs/SECURITY.md. Reported, not blocking.
         continue-on-error: true
         run: pnpm audit:deps
+
+  # Builds the production images and runs the whole stack once: HTTPS, invitation, uploads, analysis,
+  # chat, then a killed worker, Redis and PostgreSQL restarts, and a backup restored.
+  production-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Throwaway secrets and certificate
+        run: |
+          mkdir -p "$RUNNER_TEMP/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$RUNNER_TEMP/certs/tls.key" -out "$RUNNER_TEMP/certs/tls.crt" -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost"
+          chmod 644 "$RUNNER_TEMP/certs/tls.key"
+          {
+            for name in POSTGRES_PASSWORD APP_DB_PASSWORD REDIS_PASSWORD; do echo "$name=$(openssl rand -hex 24)"; done
+            echo "WEB_ORIGIN=https://localhost:8443"
+            echo "TLS_DIR=$RUNNER_TEMP/certs"
+          } > production.env
+      - run: docker compose -f docker-compose.prod.yml --env-file production.env --profile audio up -d --build --wait --wait-timeout 300
+      - run: NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/certs/tls.crt" node scripts/smoke-prod.mjs --env-file production.env --faults
+      - name: Container logs
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml --env-file production.env --profile audio logs --tail 200
+      - if: always()
+        run: docker compose -f docker-compose.prod.yml --env-file production.env --profile audio down -v

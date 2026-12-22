@@ -20,6 +20,7 @@ import {
   heartbeatTask,
   LeaseLostError,
   llmCallRecorder,
+  organizationGate,
   loadConversationViews,
   RunNotActiveError,
   writeDiscovery,
@@ -28,7 +29,7 @@ import {
   type ClaimedTask,
   type PrismaClient,
 } from '@cie/db';
-import { ProviderError, withBudget, withInstrumentation, withRetries, type LlmProvider, type PriceTable, type ProviderErrorKind } from '@cie/providers';
+import { allGates, mapModels, ProviderError, withBudget, withInstrumentation, withRetries, type LlmProvider, type PriceTable, type ProviderErrorKind } from '@cie/providers';
 import type { Logger } from 'pino';
 import type { TaskJob } from './queue';
 
@@ -103,7 +104,7 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
   }, deps.heartbeatMs);
 
   const recorder = llmCallRecorder(prisma, task, { prices: deps.prices, onLost: (count) => log.warn({ count }, 'provider call metadata could not be stored') });
-  const gate = dbBudgetGate(prisma, {
+  const runGate = dbBudgetGate(prisma, {
     organizationId: task.organizationId,
     runId: task.runId,
     maxRequests: task.config.budget.maxRequests,
@@ -111,7 +112,9 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
     maxCostUsd: task.config.budget.maxCostUsd,
     prices: deps.prices,
   });
-  const provider = withRetries(withBudget(withInstrumentation(deps.provider, recorder.record), gate), {
+  // A paid call must fit the run's budget and the organization's daily and monthly limits.
+  const gate = deps.provider.name === 'mock' ? runGate : allGates(runGate, organizationGate(prisma, { organizationId: task.organizationId, provider: deps.provider.name, prices: deps.prices ?? {} }));
+  const provider = withRetries(mapModels(deps.provider, (p) => withBudget(withInstrumentation(p, recorder.record), gate)), {
     maxAttempts: deps.llmMaxAttempts,
     onRetry: (info) => log.warn({ purpose: info.purpose, kind: info.kind, delayMs: info.delayMs }, 'provider call retried'),
   });

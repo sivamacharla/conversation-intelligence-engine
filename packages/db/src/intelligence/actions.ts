@@ -1,13 +1,15 @@
-import { actionPlannerAgent, looksLikeInjection, runAgent, suspectedInjectionSegmentIds, type PlannerInsight } from '@cie/agents';
+import { createHash } from 'node:crypto';
+import { actionPlannerAgent, looksLikeInjection, runAgent, sanitizeFreeText, suspectedInjectionSegmentIds, type PlannerInsight } from '@cie/agents';
 import { actionProposalMachine, AppError, type ActionDetailDto, type ActionProposalDto, type ActionStatus, type InsightDto, type IntelligenceQuery } from '@cie/contracts';
 import type { LlmProvider } from '@cie/providers';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from '../client';
-import { intelligenceOverview, readOnly } from './analytics';
+import { intelligenceOverview, latestExtractions, queryLatest, readOnly, type AnalyticsFilter } from './analytics';
 
 export const ACTION_TOPIC = 'action.execute';
 export const DEFAULT_APPROVAL_TTL_MS = 72 * 3_600_000;
 export const MAX_EXECUTION_ATTEMPTS = 3;
+export const DEFAULT_EXECUTION_LEASE_MS = 30_000;
 
 type Actor = { type: 'user' | 'agent' | 'system'; id: string | null };
 
@@ -30,19 +32,27 @@ async function lockProposal(tx: Prisma.TransactionClient, organizationId: string
 
 /**
  * Turns the analytics overview into insights: topics whose share rose significantly, and groups
- * whose verified unresolved rate is significantly above the rest. Each carries its numbers and up
- * to three verified quotes. Re-running for the same window does not duplicate insights.
+ * whose verified resolution rate is significantly below the rest. Each carries its numbers and up
+ * to three verified quotes from the same conversations the numbers count. A rising topic is
+ * "confirmed" only when the rise also holds on critic-verified topics alone; otherwise it is a
+ * hypothesis (R305). The same question (window, filters, minimum support, taxonomy) always gives the
+ * same insight, and a different question never reuses one (R303).
  */
 export async function generateInsights(prisma: PrismaClient, organizationId: string, userId: string, query: IntelligenceQuery): Promise<InsightDto[]> {
   const o = await intelligenceOverview(prisma, organizationId, query);
-  const window = { from: o.query.from, to: o.query.to, minSupport: o.query.minSupport };
-  const candidates: Array<{ kind: 'topic_rising' | 'high_unresolved_rate'; key: string; title: string; description: string; basis: Prisma.InputJsonValue; topic?: string; group?: string; dimension?: 'product' | 'region' }> = [];
+  const { from, to, minSupport, product, region, taxonomyVersionId } = o.query;
+  const window = { from, to, minSupport, ...(product ? { product } : {}), ...(region ? { region } : {}) };
+  const within = [product, region].filter(Boolean).join(', ');
+  const scope: AnalyticsFilter = { organizationId, taxonomyVersionId, from: new Date(from), to: new Date(to), product, region };
+  const candidates: Array<{ status: InsightDto['status']; kind: 'topic_rising' | 'high_unresolved_rate'; key: string; title: string; description: string; basis: Prisma.InputJsonValue; topic?: string; group?: string; dimension?: 'product' | 'region' }> = [];
   for (const t of o.topics.filter((x) => x.trend === 'rising' && x.key !== 'unclassified')) {
+    const confirmed = t.verifiedTrend === 'rising';
     candidates.push({
       kind: 'topic_rising',
+      status: confirmed ? 'confirmed' : 'hypothesis',
       key: `topic_rising:${t.key}`,
-      title: `Rising: ${t.label}`,
-      description: `${t.label} went from ${t.previous.count} of ${t.previous.share.denominator} to ${t.current.count} of ${t.current.share.denominator} analysed conversations between the two windows (significant at 95%).`,
+      title: `${confirmed ? 'Rising' : 'Possibly rising'}: ${t.label}${within ? ` (${within})` : ''}`,
+      description: `${t.label} went from ${t.previous.count} of ${t.previous.share.denominator} to ${t.current.count} of ${t.current.share.denominator} analysed conversations between the two windows${within ? ` for ${within}` : ''}. ${confirmed ? 'The rise is statistically significant after correcting for all topics compared, and it holds on verified topics alone.' : 'The rise is significant only when unverified topic classifications are counted, so it is a hypothesis.'}`,
       basis: { ...window, topic: t.key, change: t.change, rate: t.current.share },
       topic: t.key,
     });
@@ -53,6 +63,8 @@ export async function generateInsights(prisma: PrismaClient, organizationId: str
       const unresolved = g.rate.denominator - g.rate.numerator;
       candidates.push({
         kind: 'high_unresolved_rate',
+        // Resolution counts use critic-verified outcomes only.
+        status: 'confirmed',
         key: `high_unresolved_rate:${dimension}:${g.group}`,
         title: `Low resolution: ${g.group}`,
         description: `${unresolved} of ${g.rate.denominator} conversations ${dimension === 'product' ? `about ${g.group}` : `in the ${g.group} region`} with a verified outcome were not resolved, significantly more than in other ${dimension === 'product' ? 'products' : 'regions'}.`,
@@ -64,11 +76,12 @@ export async function generateInsights(prisma: PrismaClient, organizationId: str
   }
   const out: InsightDto[] = [];
   for (const c of candidates) {
-    const evidence = await insightEvidence(prisma, organizationId, o.query.taxonomyVersionId, c);
-    const dedupeKey = `${c.key}:${o.query.from}:${o.query.to}:${o.query.taxonomyVersionId}`.slice(0, 200);
+    const evidence = await insightEvidence(prisma, scope, c);
+    // Hashed, not cut to length: two long keys must not collapse into one.
+    const dedupeKey = `${c.kind}:${createHash('sha256').update(JSON.stringify([c.key, from, to, minSupport, product, region, taxonomyVersionId])).digest('hex')}`;
     try {
       await prisma.insight.create({
-        data: { organizationId, taxonomyVersionId: o.query.taxonomyVersionId, kind: c.kind, title: c.title.slice(0, 200), description: c.description.slice(0, 1_000), status: 'confirmed', basis: c.basis, evidence, dedupeKey, createdByUserId: userId },
+        data: { organizationId, taxonomyVersionId: o.query.taxonomyVersionId, kind: c.kind, title: c.title.slice(0, 200), description: c.description.slice(0, 1_000), status: c.status, basis: c.basis, evidence, dedupeKey, createdByUserId: userId },
       });
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
@@ -79,21 +92,27 @@ export async function generateInsights(prisma: PrismaClient, organizationId: str
   return out;
 }
 
-async function insightEvidence(prisma: PrismaClient, organizationId: string, taxonomyVersionId: string, c: { topic?: string; group?: string; dimension?: 'product' | 'region' }) {
+/** Quotes behind an insight: verified claims of the current extractions, inside the insight's window and filters. */
+async function insightEvidence(prisma: PrismaClient, scope: AnalyticsFilter, c: { topic?: string; group?: string; dimension?: 'product' | 'region' }) {
+  const topic = c.topic ?? null;
+  const byProduct = c.dimension === 'product' ? (c.group ?? null) : null;
+  const byRegion = c.dimension === 'region' ? (c.group ?? null) : null;
   return readOnly(prisma, 5_000, (tx) =>
-    tx.$queryRaw<Array<{ conversationId: string; externalId: string; segmentId: string; quote: string }>>`
+    queryLatest<{ conversationId: string; externalId: string; segmentId: string; quote: string }>(tx, Prisma.sql`
+      WITH ${latestExtractions(scope)}
       SELECT DISTINCT ON (es.conversation_id) es.conversation_id AS "conversationId", c.external_id AS "externalId", es.segment_id AS "segmentId", es.quote
-      FROM evidence_spans es
-      JOIN extractions e ON e.id = es.extraction_id AND e.organization_id = ${organizationId}::uuid AND e.taxonomy_version_id = ${taxonomyVersionId}::uuid
-      JOIN conversations c ON c.id = es.conversation_id AND c.organization_id = ${organizationId}::uuid
+      FROM latest e
+      JOIN scope sc ON sc.id = e.conversation_id
+      JOIN evidence_spans es ON es.extraction_id = e.id AND es.organization_id = ${scope.organizationId}::uuid
+      JOIN conversations c ON c.id = e.conversation_id AND c.organization_id = ${scope.organizationId}::uuid
       LEFT JOIN topic_assignments ta ON ta.extraction_id = e.id AND ta.rank = 0
       LEFT JOIN topics t ON t.id = ta.topic_id
-      WHERE es.organization_id = ${organizationId}::uuid
-        AND (${c.topic ?? null}::text IS NULL OR (es.field = 'topic' AND t.key = ${c.topic ?? null}::text AND ta.review = 'accepted'))
-        AND (${c.group ?? null}::text IS NULL OR (es.field = 'resolution' AND e.fields->'resolution'->>'value' = 'unresolved' AND e.fields->'resolution'->>'review' = 'accepted'
-             AND ((${c.dimension ?? null}::text = 'product' AND c.product = ${c.group ?? null}::text) OR (${c.dimension ?? null}::text = 'region' AND c.region = ${c.group ?? null}::text))))
-      ORDER BY es.conversation_id
-      LIMIT 3`,
+      WHERE (${topic}::text IS NULL OR (es.field = 'topic' AND es.topic_key = ${topic}::text AND t.key = ${topic}::text AND ta.review = 'accepted'))
+        AND (${topic}::text IS NOT NULL OR (es.field = 'resolution' AND e.fields->'resolution'->>'value' <> 'resolved' AND e.fields->'resolution'->>'review' = 'accepted'))
+        AND (${byProduct}::text IS NULL OR sc.product = ${byProduct}::text)
+        AND (${byRegion}::text IS NULL OR sc.region = ${byRegion}::text)
+      ORDER BY es.conversation_id, es.start, es.id
+      LIMIT 3`),
   );
 }
 
@@ -184,9 +203,11 @@ export type Decision = 'approve' | 'reject' | 'cancel' | 'retry';
  * already approved, executing or executed proposal again changes nothing and queues nothing
  * (replayed). Approval and the execution request are written in the same transaction.
  */
-export async function decideAction(prisma: PrismaClient, organizationId: string, userId: string, id: string, decision: Decision, note?: string): Promise<{ action: ActionDetailDto; replayed: boolean }> {
+export async function decideAction(prisma: PrismaClient, organizationId: string, userId: string, id: string, decision: Decision, rawNote?: string): Promise<{ action: ActionDetailDto; replayed: boolean }> {
   const user: Actor = { type: 'user', id: userId };
   const entity = { type: 'action_proposal', id };
+  // Notes are free text: masked like transcripts before they reach the proposal or the audit trail (R307).
+  const note = rawNote ? sanitizeFreeText(rawNote, 500) : undefined;
   let replayed = false;
   await prisma.$transaction(async (tx) => {
     const p = await lockProposal(tx, organizationId, id);
@@ -216,8 +237,17 @@ export async function decideAction(prisma: PrismaClient, organizationId: string,
       await audit(tx, organizationId, user, 'cancelled', entity, p.status, 'cancelled', note ? { note } : {});
       return;
     }
-    // retry: only a failed execution, and only by queueing it again (the worker re-runs it idempotently).
+    // retry: only a failed execution with attempts left, and only one queued execution at a time.
     if (p.status !== 'failed') throw new AppError('conflict', 'Only a failed action can be retried.');
+    const execution = await tx.actionExecution.findUnique({ where: { proposalId: id }, select: { attempt: true } });
+    if ((execution?.attempt ?? 0) >= MAX_EXECUTION_ATTEMPTS) throw new AppError('conflict', `This action has already been tried ${MAX_EXECUTION_ATTEMPTS} times. Cancel it, or propose a new one.`, { attempts: execution?.attempt });
+    const [pending] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM outbox_events WHERE topic = ${ACTION_TOPIC} AND published_at IS NULL AND dead_lettered_at IS NULL AND payload->>'proposalId' = ${id} LIMIT 1`;
+    if (pending) {
+      // Already queued (an automatic retry, or an earlier click): run it now instead of adding another (R311).
+      await tx.outboxEvent.update({ where: { id: pending.id }, data: { availableAt: new Date() } });
+      replayed = true;
+      return;
+    }
     await audit(tx, organizationId, user, 'retry_requested', entity, 'failed', 'failed');
     await tx.outboxEvent.create({ data: { organizationId, topic: ACTION_TOPIC, payload: { proposalId: id } } });
   });
@@ -226,29 +256,60 @@ export async function decideAction(prisma: PrismaClient, organizationId: string,
   return { action, replayed };
 }
 
+export interface ExecuteOptions {
+  leaseMs?: number;
+  /** Test hook: fail these attempts inside the executor. */
+  fail?: (attempt: number) => boolean;
+  /** Test hook: runs after each durable step; throwing WorkerCrash there leaves the rows as a dead worker would. */
+  onStep?: (step: 'claimed' | 'before_commit' | 'committed') => void | Promise<void>;
+}
+
+/** Thrown by test hooks to stand in for a process that dies: no handler runs, nothing is cleaned up. */
+export class WorkerCrash extends Error {}
+
 /**
- * Executes an approved action once. The claim (approved or failed → executing) is compare-and-set,
- * so a replayed or duplicate queue message does nothing; the mock ticket is unique per proposal, so
- * even a crash between creating it and marking the action executed cannot create a second one.
+ * Executes an approved action once, against mock tables only.
+ *
+ * The claim (approved or failed → executing) is compare-and-set under a row lock, counts an attempt
+ * and takes a lease. The result (ticket, executed, audit) commits in one transaction that first
+ * checks the fencing token: same owner, same attempt, lease still running, still executing. A worker
+ * that lost its lease therefore commits nothing, and the ticket is unique per proposal, so an
+ * action is carried out at most once. A worker that dies leaves an expired lease for reconcileActions.
  */
-export async function executeAction(prisma: PrismaClient, organizationId: string, proposalId: string, workerId: string, options: { fail?: (attempt: number) => boolean } = {}): Promise<'executed' | 'failed' | 'skipped'> {
+export async function executeAction(prisma: PrismaClient, organizationId: string, proposalId: string, workerId: string, options: ExecuteOptions = {}): Promise<'executed' | 'failed' | 'skipped'> {
   const actor: Actor = { type: 'system', id: workerId };
   const entity = { type: 'action_proposal', id: proposalId };
+  const leaseMs = options.leaseMs ?? DEFAULT_EXECUTION_LEASE_MS;
+  // Unique per claim, so two claims by one process never share a token.
+  const owner = `${workerId.slice(0, 90)}#${crypto.randomUUID()}`;
   const claim = await prisma.$transaction(async (tx) => {
     const p = await lockProposal(tx, organizationId, proposalId);
     if (!p || (p.status !== 'approved' && p.status !== 'failed')) return null;
-    const execution = await tx.actionExecution.findUnique({ where: { proposalId } });
-    if ((execution?.attempt ?? 0) >= MAX_EXECUTION_ATTEMPTS && p.status === 'failed') return null;
-    await transition(tx, organizationId, proposalId, 'executing');
-    const attempt = (execution?.attempt ?? 0) + 1;
-    await tx.actionExecution.upsert({ where: { proposalId }, create: { organizationId, proposalId, status: 'running', attempt }, update: { status: 'running', attempt, errorCode: null } });
+    const previous = await tx.actionExecution.findUnique({ where: { proposalId } });
+    if ((previous?.attempt ?? 0) >= MAX_EXECUTION_ATTEMPTS) return null;
+    if (!(await transition(tx, organizationId, proposalId, 'executing'))) return null;
+    const attempt = (previous?.attempt ?? 0) + 1;
+    const lease = { status: 'running', attempt, leaseOwner: owner, leaseExpiresAt: new Date(Date.now() + leaseMs) };
+    await tx.actionExecution.upsert({ where: { proposalId }, create: { organizationId, proposalId, ...lease }, update: { ...lease, errorCode: null } });
     await audit(tx, organizationId, actor, 'execution_started', entity, p.status, 'executing', { attempt });
     return { attempt };
   });
   if (!claim) return 'skipped';
+  const heartbeat = setInterval(() => {
+    prisma.actionExecution.updateMany({ where: { proposalId, leaseOwner: owner, attempt: claim.attempt, leaseExpiresAt: { gt: new Date() } }, data: { leaseExpiresAt: new Date(Date.now() + leaseMs) } }).catch(() => undefined);
+  }, Math.max(250, Math.floor(leaseMs / 3)));
+  heartbeat.unref();
+  /** Locks the proposal and checks that this claim still holds it. */
+  const holds = async (tx: Prisma.TransactionClient) => {
+    const p = await lockProposal(tx, organizationId, proposalId);
+    if (p?.status !== 'executing') return false;
+    return (await tx.actionExecution.count({ where: { proposalId, organizationId, status: 'running', leaseOwner: owner, attempt: claim.attempt, leaseExpiresAt: { gt: new Date() } } })) === 1;
+  };
   try {
+    await options.onStep?.('claimed');
     if (options.fail?.(claim.attempt)) throw new Error('simulated execution failure');
-    await prisma.$transaction(async (tx) => {
+    const done = await prisma.$transaction(async (tx) => {
+      if (!(await holds(tx))) return false;
       const p = await tx.actionProposal.findFirstOrThrow({ where: { id: proposalId, organizationId } });
       const payload = p.payload as Record<string, string>;
       const ticket = await tx.mockTicket.upsert({
@@ -257,21 +318,73 @@ export async function executeAction(prisma: PrismaClient, organizationId: string
         update: {},
       });
       await transition(tx, organizationId, proposalId, 'executed');
-      await tx.actionExecution.update({ where: { proposalId }, data: { status: 'succeeded', result: { mockTicketId: ticket.id } } });
+      await tx.actionExecution.update({ where: { proposalId }, data: { status: 'succeeded', result: { mockTicketId: ticket.id }, leaseOwner: null, leaseExpiresAt: null } });
       await audit(tx, organizationId, actor, 'executed', entity, 'executing', 'executed', { mockTicketId: ticket.id, attempt: claim.attempt });
+      await options.onStep?.('before_commit');
+      return true;
     });
-    return 'executed';
-  } catch {
-    await prisma.$transaction(async (tx) => {
-      await transition(tx, organizationId, proposalId, 'failed');
-      await tx.actionExecution.update({ where: { proposalId }, data: { status: 'failed', errorCode: 'execution_failed' } });
-      await audit(tx, organizationId, actor, 'execution_failed', entity, 'executing', 'failed', { attempt: claim.attempt });
-      if (claim.attempt < MAX_EXECUTION_ATTEMPTS) {
-        await tx.outboxEvent.create({ data: { organizationId, topic: ACTION_TOPIC, payload: { proposalId }, availableAt: new Date(Date.now() + 1_000 * 2 ** claim.attempt) } });
-      }
+    if (done) await options.onStep?.('committed');
+    return done ? 'executed' : 'skipped';
+  } catch (error) {
+    if (error instanceof WorkerCrash) throw error;
+    return await prisma.$transaction(async (tx) => {
+      if (!(await holds(tx))) return 'skipped';
+      await failExecution(tx, organizationId, proposalId, claim.attempt, actor, 'execution_failed', 'execution_failed');
+      return 'failed';
     });
-    return 'failed';
+  } finally {
+    clearInterval(heartbeat);
   }
+}
+
+/** executing → failed, with a queued retry while attempts are left. Caller holds the proposal lock. */
+async function failExecution(tx: Prisma.TransactionClient, organizationId: string, proposalId: string, attempt: number, actor: Actor, action: 'execution_failed' | 'execution_lost', errorCode: string): Promise<void> {
+  const last = attempt >= MAX_EXECUTION_ATTEMPTS;
+  await transition(tx, organizationId, proposalId, 'failed');
+  await tx.actionExecution.update({ where: { proposalId }, data: { status: 'failed', errorCode: last ? 'attempts_exhausted' : errorCode, leaseOwner: null, leaseExpiresAt: null } });
+  await audit(tx, organizationId, actor, action, { type: 'action_proposal', id: proposalId }, 'executing', 'failed', { attempt, attemptsLeft: MAX_EXECUTION_ATTEMPTS - attempt });
+  if (!last) await tx.outboxEvent.create({ data: { organizationId, topic: ACTION_TOPIC, payload: { proposalId }, availableAt: new Date(Date.now() + 1_000 * 2 ** attempt) } });
+}
+
+/**
+ * Recovery for actions, run by every worker's reconcile loop:
+ * - executing with an expired lease (its worker died): failed, and retried while attempts are left (R301);
+ * - approved, or failed with attempts left, but with no queued message: announced again.
+ * Every step re-checks under the row lock, so several workers can reconcile at once.
+ */
+export async function reconcileActions(prisma: PrismaClient, options: { staleAfterMs: number }): Promise<{ recovered: number; exhausted: number; reannounced: number }> {
+  const out = { recovered: 0, exhausted: 0, reannounced: 0 };
+  const cutoff = new Date(Date.now() - options.staleAfterMs);
+  const lost = await prisma.$queryRaw<Array<{ id: string; organization_id: string }>>`
+    SELECT p.id, p.organization_id FROM action_proposals p LEFT JOIN action_executions e ON e.proposal_id = p.id
+    WHERE p.status = 'executing' AND (e.lease_expires_at < now() OR (e.lease_expires_at IS NULL AND COALESCE(e.updated_at, p.updated_at) < ${cutoff}))
+    LIMIT 100`;
+  for (const l of lost) {
+    await prisma.$transaction(async (tx) => {
+      const p = await lockProposal(tx, l.organization_id, l.id);
+      if (p?.status !== 'executing') return;
+      const e = await tx.actionExecution.findUnique({ where: { proposalId: l.id } });
+      if (!e || (e.leaseExpiresAt ? e.leaseExpiresAt > new Date() : e.updatedAt >= cutoff)) return;
+      await failExecution(tx, l.organization_id, l.id, e.attempt, { type: 'system', id: 'reconciler' }, 'execution_lost', 'worker_lost');
+      if (e.attempt >= MAX_EXECUTION_ATTEMPTS) out.exhausted++;
+      else out.recovered++;
+    });
+  }
+  const silent = await prisma.$queryRaw<Array<{ id: string; organization_id: string }>>`
+    SELECT p.id, p.organization_id FROM action_proposals p LEFT JOIN action_executions e ON e.proposal_id = p.id
+    WHERE p.updated_at < ${cutoff} AND (p.status = 'approved' OR (p.status = 'failed' AND COALESCE(e.attempt, 0) < ${MAX_EXECUTION_ATTEMPTS}))
+      AND NOT EXISTS (SELECT 1 FROM outbox_events o WHERE o.topic = ${ACTION_TOPIC} AND o.published_at IS NULL AND o.dead_lettered_at IS NULL AND o.payload->>'proposalId' = p.id::text)
+    LIMIT 100`;
+  for (const o of silent) {
+    await prisma.$transaction(async (tx) => {
+      // Touching the row under the same condition lets only one worker announce it per interval.
+      const touched = await tx.$executeRaw`UPDATE action_proposals SET updated_at = now() WHERE id = ${o.id}::uuid AND status IN ('approved', 'failed') AND updated_at < ${cutoff}`;
+      if (touched !== 1) return;
+      await tx.outboxEvent.create({ data: { organizationId: o.organization_id, topic: ACTION_TOPIC, payload: { proposalId: o.id } } });
+      out.reannounced++;
+    });
+  }
+  return out;
 }
 
 /** Expires proposals whose approval deadline passed. */

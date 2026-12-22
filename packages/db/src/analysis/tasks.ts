@@ -1,5 +1,5 @@
 import { aggregate, EXTRACTION_VERSION, UNKNOWN_TOPIC, type AggregateRecord, type ConversationMeta, type ConversationView, type DiscoveryOutcome, type ExtractionRecord } from '@cie/agents';
-import { chargeFor, costOf, ProviderError, type BudgetGate, type LlmCallRecord, type PriceTable } from '@cie/providers';
+import { assertBudget, chargeFor, costOf, ProviderError, type BudgetGate, type LlmCallRecord, type PriceTable, reservationSize } from '@cie/providers';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { transitionRun } from '../transitions';
 import { RunConfig, TASK_TOPIC, type Stage } from './config';
@@ -276,10 +276,11 @@ export function dbBudgetGate(
 ): BudgetGate {
   const prices = run.prices ?? {};
   const micros = (usd: number | null) => (usd === null ? 0 : Math.ceil(usd * 1_000_000));
+  assertBudget({ maxRequests: run.maxRequests, maxInputTokens: run.maxTokens, maxOutputTokens: run.maxTokens, maxCostUsd: run.maxCostUsd });
   const maxCostMicros = run.maxCostUsd === undefined ? null : Math.floor(run.maxCostUsd * 1_000_000);
   return {
     async hold(model, estimatedInput, maxOutput) {
-      const worst = { inputTokens: Math.max(0, Math.ceil(estimatedInput)), outputTokens: Math.max(0, Math.ceil(maxOutput)) };
+      const worst = reservationSize(estimatedInput, maxOutput);
       const held = worst.inputTokens + worst.outputTokens;
       const worstCost = costOf(prices, model, worst);
       if (maxCostMicros !== null && worstCost === null) throw new ProviderError('budget_exceeded', { issues: ['no price configured for the model'] });
@@ -303,6 +304,13 @@ export function dbBudgetGate(
           const cost = micros(costOf(prices, settledModel, charged));
           await prisma.$executeRaw`
             UPDATE agent_runs SET llm_tokens = GREATEST(0, llm_tokens - ${held} + ${tokens}), llm_cost_micros = GREATEST(0, llm_cost_micros - ${heldCost} + ${cost})
+            WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid`;
+        },
+        async release() {
+          if (settled) return;
+          settled = true;
+          await prisma.$executeRaw`
+            UPDATE agent_runs SET llm_requests = GREATEST(0, llm_requests - 1), llm_tokens = GREATEST(0, llm_tokens - ${held}), llm_cost_micros = GREATEST(0, llm_cost_micros - ${heldCost})
             WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid`;
         },
       };

@@ -48,14 +48,14 @@ company. All transcript data is synthetic.
 - [x] Redis and BullMQ worker, a transactional outbox, idempotency keys, leases, and a dead-letter state
       with replay.
 - [x] Move large-batch ingestion off the HTTP path into the worker (`POST /v1/ingestion/jobs`, done in the
-      milestone 3 round; the web app still uses the synchronous path).
+      milestone 3 round, web app since milestone 4).
 - [x] API: `POST /v1/analysis/runs`, run detail with stage counts and errors, taxonomies, topics, extractions.
 - [x] OpenTelemetry: API request spans, trace context through the outbox and queue into worker job
       spans, agent and LLM spans; opt-in trace SDK with an OTLP/HTTP exporter (done in the milestone 3 round).
 - [x] Mock evaluation (`pnpm eval:check`), AI-security and adversarial tests, property tests, fuzzing,
       mutation testing (Stryker, agents package).
 
-### Milestone 3: Intelligence and product (built, in review on `milestone-3`)
+### Milestone 3: Intelligence and product (merged as `bad1d6b`)
 
 - [x] Exact SQL analytics: topic frequency and trends, sentiment, product complaints, resolution rates,
       regional and product comparisons, time-window comparison, minimum support, Wilson intervals,
@@ -73,16 +73,29 @@ company. All transcript data is synthetic.
 - [x] Dashboard: insights page (trend charts, filters, drilldown, table views), chat, actions and approval
       queue with audit trail, feedback controls, operations page (cost, tokens, latency, queue).
 - [x] Measured operations metrics; every model call (runs, chat, actions) in one ledger.
-- [~] Gold evaluation set: 33 hard cases with labels and metrics (`pnpm eval:gold`). Labels are
+- [~] Gold evaluation set: 33 hard cases (extended in milestone 4) with labels and metrics (`pnpm eval:gold`). Labels are
       AI-drafted and **not yet reviewed by a person**; real-model accuracy is not measured.
 
-### Milestone 4: Production readiness
+### Milestone 4: Grounding, recovery and production readiness (implemented locally, in review)
 
-- Human review of the gold set (two reviewers), then a budgeted real-model evaluation with your approval.
-- Controlled 10,000-conversation mock benchmark (`pnpm benchmark:mock`) with recorded machine specs.
-- Cost and latency instrumentation, profiling, reproducible Docker setup for all processes, and complete docs.
-- Optional: audio transcription through a provider interface, and AWS deployment documentation
-  (no paid resources without authorisation).
+- [x] Audit of `bad1d6b`; every claimed defect reproduced with a failing test before it was fixed (M301-M316, R301-R315).
+- [x] Chat answers built from claims: code writes and checks every sentence; corrections for many comparisons.
+- [x] Leases, heartbeats, fencing, bounded attempts, cancellation and reconciliation for every kind of
+      background work; dead letters; tests that stop the process between the steps and with real kills.
+- [x] Audio transcription behind a provider interface: deterministic mock by default, one opt-in adapter
+      (tested against a fake server only).
+- [x] Evaluation: development set of 73 cases, separate held-out set of 42, 54 statement checks, a
+      comparison harness for real models that cannot spend without an explicit cap.
+- [x] Spending limits per organization and day/month, reserved before each call; model routes by purpose.
+- [x] Password accounts, invitations, members, audit trail, retention, export and deletion; rate limits
+      shared through Redis; content security policy.
+- [x] Benchmarks up to 100,000 conversations, with query plans and the indexes they led to.
+- [x] Production containers for every process, backup and restore, a smoke test with faults, an AWS design.
+- [ ] **Human review of the evaluation labels** (needs people; prepared in `fixtures/gold/README.md`).
+- [ ] **Any real-model or real-transcription measurement** (needs approval and a budget).
+- [ ] **A public or cloud deployment** (needs authorisation).
+- [ ] Prisma 7 upgrade, single sign-on and a second factor, object storage for uploads, scheduled
+      off-site backups, an outside security review.
 
 ## Entities by milestone
 
@@ -91,6 +104,7 @@ company. All transcript data is synthetic.
 | 1 | Organization, User, Membership, Session, IngestionBatch, IngestionRejection, Conversation, TranscriptSegment, AgentRun, AgentTask |
 | 2 | TaxonomyVersion, Topic, TopicAssignment, Extraction, EvidenceSpan, LlmCall, EvaluationResult, OutboxEvent |
 | 3 | Insight, ActionProposal (approval recorded on the proposal), ActionExecution, MockTicket, AuditEvent, Feedback, ChatThread, ChatMessage, IngestionJob |
+| 4 | OrganizationLimits, OrganizationUsage, LlmReservation, Invitation, AudioJob |
 
 Entities arrive with the milestone that uses them, so every table has code and tests behind it.
 `AgentRun` and `AgentTask` exist in milestone 1 because the durable state machine is part of the
@@ -106,4 +120,5 @@ foundation. The worker that drives them arrives in milestone 2.
 | `pnpm test:e2e` | M1 remediation |
 | `pnpm eval`, `pnpm eval:check`, `pnpm worker`, `pnpm worker:drain`, `pnpm --filter @cie/agents mutation` | M2 |
 | `pnpm eval:gold` (gold set, mock provider) | M3 |
-| `pnpm benchmark:mock` | M4 (planned) |
+| `pnpm eval:heldout`, `pnpm eval:report`, `pnpm eval:models`, `pnpm benchmark:mock` | M4 |
+| `node scripts/smoke-prod.mjs`, `scripts/backup.mjs`, `scripts/restore.mjs` | M4 |

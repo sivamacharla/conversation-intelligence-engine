@@ -2,7 +2,8 @@ import type { UploadResultDto } from '@cie/contracts';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type DragEvent } from 'react';
 import { Link } from 'react-router';
-import { api, ApiError, uploadFile, type UploadHandle } from '../api';
+import { api, ApiError, uploadFile, uploadInBackground, type UploadHandle } from '../api';
+import { AudioPanel, IngestionJobs } from '../components/Jobs';
 import { Counts, Empty, ErrorState, Loading, StatusBadge } from '../components/States';
 import { formatBytes, formatDateTime, newIdempotencyKey, totalRedactions } from '../format';
 import { useOrgKey, useSession } from '../session';
@@ -11,6 +12,7 @@ type UploadState =
   | { phase: 'idle' }
   | { phase: 'uploading'; file: File; progress: number }
   | { phase: 'done'; result: UploadResultDto; status: number }
+  | { phase: 'queued'; fileName: string; replayed: boolean }
   | { phase: 'error'; error: ApiError; file: File };
 
 function UploadPanel() {
@@ -20,9 +22,11 @@ function UploadPanel() {
   const [state, setState] = useState<UploadState>({ phase: 'idle' });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const handleRef = useRef<UploadHandle | null>(null);
+  const [background, setBackground] = useState(false);
+  const handleRef = useRef<UploadHandle<unknown> | null>(null);
   // One key per chosen file: retrying the same file after a dropped connection replays, never duplicates.
-  const keyRef = useRef<{ file: File; key: string } | null>(null);
+  // The two ways of uploading have separate keys: a key names one request to one endpoint.
+  const keyRef = useRef<{ file: File; background: boolean; key: string } | null>(null);
 
   const start = (file: File) => {
     // One upload at a time (D10): a second drop while one runs would orphan the first request and
@@ -33,9 +37,23 @@ function UploadPanel() {
       setState({ phase: 'error', file, error: new ApiError(413, 'payload_too_large', `This file is ${formatBytes(file.size)}; the limit is ${formatBytes(max)}.`, null) });
       return;
     }
-    if (keyRef.current?.file !== file) keyRef.current = { file, key: newIdempotencyKey() };
+    if (keyRef.current?.file !== file || keyRef.current.background !== background) keyRef.current = { file, background, key: newIdempotencyKey() };
     setState({ phase: 'uploading', file, progress: 0 });
-    const handle = uploadFile(file, keyRef.current.key, (progress) => setState((s) => (s.phase === 'uploading' ? { ...s, progress } : s)));
+    const onProgress = (progress: number) => setState((s) => (s.phase === 'uploading' ? { ...s, progress } : s));
+    const failed = (error: unknown) => setState({ phase: 'error', file, error: error instanceof ApiError ? error : new ApiError(0, 'unknown', 'Upload failed.', null) });
+    if (background) {
+      const handle = uploadInBackground(file, keyRef.current.key, onProgress);
+      handleRef.current = handle;
+      handle.promise
+        .then(({ body }) => setState({ phase: 'queued', fileName: file.name, replayed: body.replayed }))
+        .catch(failed)
+        .finally(() => {
+          handleRef.current = null;
+          void queryClient.invalidateQueries({ queryKey: key('ingestion-jobs') });
+        });
+      return;
+    }
+    const handle = uploadFile(file, keyRef.current.key, onProgress);
     handleRef.current = handle;
     handle.promise
       .then(({ body, status }) => {
@@ -45,7 +63,7 @@ function UploadPanel() {
         void queryClient.invalidateQueries({ queryKey: key('facets') });
       })
       .catch((error: unknown) => {
-        setState({ phase: 'error', file, error: error instanceof ApiError ? error : new ApiError(0, 'unknown', 'Upload failed.', null) });
+        failed(error);
         void queryClient.invalidateQueries({ queryKey: key('batches') });
       })
       .finally(() => {
@@ -103,6 +121,17 @@ function UploadPanel() {
           Choose file
         </label>
       </div>
+
+      <label className="check small">
+        <input type="checkbox" checked={background} disabled={busy} onChange={(e) => setBackground(e.target.checked)} />
+        Process in the background: the upload returns at once and a worker does the rest, which suits large files.
+      </label>
+
+      {state.phase === 'queued' ? (
+        <p role="status">
+          <strong>{state.fileName}</strong> {state.replayed ? 'was already uploaded; see its progress below.' : 'is waiting for a worker. You can leave this page.'}
+        </p>
+      ) : null}
 
       {state.phase === 'uploading' ? (
         <div className="progress-row" aria-live="polite">
@@ -277,6 +306,8 @@ export function IngestPage() {
           Your role can view batches but not upload. Sign in as an analyst or admin to upload.
         </div>
       )}
+      <IngestionJobs />
+      <AudioPanel />
       <BatchList />
     </div>
   );

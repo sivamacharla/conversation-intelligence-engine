@@ -1,14 +1,19 @@
+import type { VerifiedStatement } from '@cie/contracts';
+import { LIMITATIONS } from '@cie/contracts';
 import { trace } from '@opentelemetry/api';
 import { runAgent, type AgentContext } from '../runtime/agent';
 import { composerAgent, plannerAgent, type PlannedCall } from './agents';
-import { checkAnswer } from './verify';
+import { renderAnswer, renderStatement, scopeStatement, supportedClaims } from './statements';
 import type { ChatToolBackend, ToolResult } from './tools';
+import { checkAnswer, INSUFFICIENT_INTRO, NO_RESULT_ANSWER, verifyClaims } from './verify';
 
 export type ChatStatus = 'answered' | 'insufficient_evidence' | 'declined' | 'failed';
 
 export interface ChatOutcome {
   status: ChatStatus;
   answer: string;
+  /** Each sentence of the answer with the facts or quote behind it. */
+  statements: VerifiedStatement[];
   results: ToolResult[];
   calls: PlannedCall[];
   /** Ids the answer cites. */
@@ -21,27 +26,34 @@ const tracer = trace.getTracer('cie.chat');
 
 export const DECLINED_ANSWER = 'I can only answer questions about this organization\'s analysed conversations, using read-only analytics. I cannot change data, contact anyone or reveal personal information.';
 
-/**
- * A deterministic answer built from tool summaries and quotes. Used when the model's answer cites
- * something that does not exist or states a number the tools did not return; every number here
- * comes from the results by construction.
- */
-export function groundedAnswer(results: ToolResult[]): string {
-  const lines = results.map((r) => `${r.summary} [${r.id}]`);
-  const quotes = results.flatMap((r) => r.evidence).slice(0, 3).map((e) => `“${e.quote}” (conversation ${e.externalId}) [${e.id}]`);
-  return [...lines, ...(quotes.length ? ['Examples:', ...quotes] : [])].join('\n');
+const CAUSAL_QUESTION = /\b(why|reasons?|cause[sd]?|because|due to|driv(?:e|es|en|ing)|explain|lead(?:s|ing)? to)\b/i;
+const FALLBACK_LINES = 8;
+
+const limitation = (code: keyof typeof LIMITATIONS): VerifiedStatement => ({ type: 'limitation', text: LIMITATIONS[code], citation: null, facts: [], evidence: null });
+
+/** Puts the period and coverage of every cited result first, so no number is read without them. */
+function withScope(statements: VerifiedStatement[], results: readonly ToolResult[]): VerifiedStatement[] {
+  const cited = new Set(statements.map((s) => s.citation));
+  const scopes = results.filter((r) => cited.has(r.id)).flatMap((r) => scopeStatement(r) ?? []);
+  return [...scopes, ...statements];
 }
 
-function insufficientAnswer(results: ToolResult[]): string {
-  return results.length
-    ? `There is not enough evidence to answer reliably. ${results.map((r) => `${r.summary} [${r.id}]`).join(' ')}`
-    : 'There is not enough evidence to answer: no tool returned data for this question.';
+/** A deterministic answer from the results alone, used when a model's claims do not verify. */
+export function groundedStatements(results: readonly ToolResult[]): VerifiedStatement[] {
+  const claims = results.filter((r) => !r.insufficient).flatMap((r) => supportedClaims(r).slice(0, FALLBACK_LINES));
+  return withScope(verifyClaims(claims, results).statements.slice(0, FALLBACK_LINES), results);
+}
+export const groundedAnswer = (results: readonly ToolResult[]): string => renderAnswer(groundedStatements(results)) || NO_RESULT_ANSWER;
+
+function insufficient(results: readonly ToolResult[]): { answer: string; statements: VerifiedStatement[] } {
+  const statements = results.flatMap((r) => scopeStatement(r) ?? []);
+  return statements.length ? { answer: [INSUFFICIENT_INTRO, renderAnswer(statements)].join('\n'), statements } : { answer: NO_RESULT_ANSWER, statements: [] };
 }
 
 /**
- * Plans tool calls, runs them through the server's read-only backend, composes an answer and
- * verifies it. The model never sees raw SQL and cannot cause any effect; a fabricated statistic or
- * citation is replaced by a deterministic answer from the results.
+ * Plans tool calls, runs them through the server's read-only backend, lets the model choose which
+ * verified facts answer the question, and writes the answer from those facts. The model never sees
+ * SQL, never writes a number or a sentence, and cannot cause any effect.
  */
 export async function answerQuestion(input: { question: string; history: Array<{ role: 'user' | 'assistant'; content: string }> }, backend: ChatToolBackend, ctx: AgentContext): Promise<ChatOutcome> {
   return tracer.startActiveSpan('chat answer', async (span): Promise<ChatOutcome> => {
@@ -51,39 +63,52 @@ export async function answerQuestion(input: { question: string; history: Array<{
       let modelCalls = plan.calls;
       const flags: string[] = [];
       if (plan.problems.length) flags.push('invalid_tool_arguments_dropped');
-      if (plan.result.decline) return { status: 'declined', answer: DECLINED_ANSWER, results: [], calls: [], citations: [], flags, modelCalls };
+      if (plan.result.decline) return { status: 'declined', answer: DECLINED_ANSWER, statements: [], results: [], calls: [], citations: [], flags, modelCalls };
       const results: ToolResult[] = [];
       let evidenceNo = 0;
       for (const [i, call] of plan.result.calls.entries()) {
+        ctx.signal?.throwIfAborted();
         const r = await backend.run(call.tool, call.args);
         results.push({ ...r, id: `r${i + 1}`, tool: call.tool, args: call.args, evidence: r.evidence.map((e) => ({ ...e, id: `e${++evidenceNo}` })) });
       }
+      // Quotes are checked once more against the stored transcript of the caller's organization.
+      const rejected = new Set(evidenceNo ? await backend.rejectEvidence(results.flatMap((r) => r.evidence)) : []);
+      if (rejected.size) {
+        flags.push('evidence_rejected');
+        for (const r of results) r.evidence = r.evidence.filter((e) => !rejected.has(e.id));
+      }
       span.setAttributes({ 'chat.tool_calls': results.length });
+      const base = { results, calls: plan.result.calls };
+      const finish = (status: ChatStatus, answer: string, statements: VerifiedStatement[]): ChatOutcome => ({ status, answer, statements, ...base, citations: [...new Set(statements.flatMap((s) => s.citation ?? []))], flags, modelCalls });
       if (!results.length || results.every((r) => r.insufficient)) {
-        return { status: 'insufficient_evidence', answer: insufficientAnswer(results), results, calls: plan.result.calls, citations: results.map((r) => r.id), flags, modelCalls };
+        const i = insufficient(results);
+        return finish('insufficient_evidence', i.answer, i.statements);
       }
-      const composed = await runAgent(
-        composerAgent,
-        { question: input.question, results: results.map((r) => ({ id: r.id, tool: r.tool, summary: r.summary, data: { ...(r.data as object), facts: r.facts }, evidence: r.evidence.map((e) => ({ id: e.id, quote: e.quote, externalId: e.externalId })) })) },
-        { ...ctx, repairAttempts: 1 },
-      );
+      const composed = await runAgent(composerAgent, { question: input.question, results }, { ...ctx, repairAttempts: 1 });
       modelCalls += composed.calls;
-      let answer = composed.result.answer;
-      let status: ChatStatus = composed.result.status;
-      if (!composed.result.check.ok) {
+      let statements: VerifiedStatement[];
+      if (composed.result.ok && composed.result.status === 'insufficient_evidence') {
+        const i = insufficient(results);
+        return finish('insufficient_evidence', i.answer, i.statements);
+      }
+      if (composed.result.ok) statements = withScope(composed.result.statements, results);
+      else {
         flags.push('fallback_used');
-        answer = groundedAnswer(results);
-        status = 'answered';
+        statements = groundedStatements(results);
       }
-      const final = checkAnswer(answer, results);
-      if (!final.ok) {
-        // Should not happen: the grounded answer uses result summaries only. Fail closed.
-        return { status: 'failed', answer: insufficientAnswer(results), results, calls: plan.result.calls, citations: [], flags: [...flags, 'verification_failed'], modelCalls };
+      // A question about causes gets the facts plus a plain statement that they do not show a cause.
+      if (CAUSAL_QUESTION.test(input.question) && !statements.some((s) => s.text === LIMITATIONS.causation)) statements.push(limitation('causation'));
+      const answer = renderAnswer(statements);
+      if (!checkAnswer(answer, results).ok) {
+        // Cannot happen by construction; if it does, show nothing rather than something unverified.
+        flags.push('verification_failed');
+        return finish('failed', INSUFFICIENT_INTRO, []);
       }
-      const citations = [...new Set([...answer.matchAll(/\[(r\d+|e\d+)\]/g)].map((m) => m[1]!))];
-      return { status, answer, results, calls: plan.result.calls, citations, flags, modelCalls };
+      return finish('answered', answer, statements);
     } finally {
       span.end();
     }
   });
 }
+
+export { renderStatement };

@@ -34,6 +34,8 @@ export const DifferenceDto = z.object({
   low: z.number().nullable(),
   high: z.number().nullable(),
   pValue: z.number().min(0).max(1).nullable(),
+  /** Corrected for every comparison shown together (Holm). `significant` uses this one. */
+  adjustedPValue: z.number().min(0).max(1).nullable().default(null),
   significant: z.boolean(),
 });
 export type DifferenceDto = z.infer<typeof DifferenceDto>;
@@ -67,6 +69,8 @@ export const TopicTrendDto = z.object({
   change: DifferenceDto,
   /** A hypothesis until it is significant with enough support in both windows. */
   trend: z.enum(['rising', 'falling', 'stable', 'insufficient_data']),
+  /** The same test on critic-verified topics only. A rise is confirmed only when both agree. */
+  verifiedTrend: z.enum(['rising', 'falling', 'stable', 'insufficient_data']).default('insufficient_data'),
   basis: z.enum(BASIS),
 });
 export type TopicTrendDto = z.infer<typeof TopicTrendDto>;
@@ -100,6 +104,8 @@ export const IntelligenceOverviewDto = z.object({
     unverifiedClaims: Count,
   }),
   resolution: z.object({
+    /** What the rate counts; the unresolved rate is always its complement. */
+    definition: z.string().default(''),
     overall: RateDto,
     byProduct: z.array(GroupRateDto),
     byRegion: z.array(GroupRateDto),

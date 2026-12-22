@@ -83,26 +83,28 @@ export function RunDetailPage() {
       </section>
       <section className="card" aria-labelledby="progress-title">
         <h2 id="progress-title">Progress</h2>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Stage</th>
-              <th scope="col">Tasks by status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(tasks).map(([stage, byStatus]) => (
-              <tr key={stage}>
-                <td>{stage === 'discover' ? 'Topic discovery' : stage === 'extract' ? 'Extraction and review' : stage}</td>
-                <td>
-                  {Object.entries(byStatus)
-                    .map(([status, n]) => `${status.replaceAll('_', ' ')} ${n}`)
-                    .join(' · ')}
-                </td>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Stage</th>
+                <th scope="col">Tasks by status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {Object.entries(tasks).map(([stage, byStatus]) => (
+                <tr key={stage}>
+                  <td>{stage === 'discover' ? 'Topic discovery' : stage === 'extract' ? 'Extraction and review' : stage}</td>
+                  <td>
+                    {Object.entries(byStatus)
+                      .map(([status, n]) => `${status.replaceAll('_', ' ')} ${n}`)
+                      .join(' · ')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         {r.usage.failedCalls > 0 ? <p className="muted small">{r.usage.failedCalls} provider calls failed and were retried or recorded.</p> : null}
       </section>
       <section className="card" aria-labelledby="summary-title">
@@ -123,34 +125,36 @@ export function RunDetailPage() {
               Coverage {formatShare(summary.coverage)}: share of conversations given a topic other than “Unclassified”. Emerging means the count at least doubled between the two halves of
               {summary.window ? ` ${formatDateTime(summary.window.from)} – ${formatDateTime(summary.window.to)}` : ' the window'}, with at least five in the later half.
             </p>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Topic</th>
-                  <th scope="col">Conversations</th>
-                  <th scope="col">Share</th>
-                  <th scope="col">Trend (1st → 2nd half)</th>
-                  <th scope="col">Needs review</th>
-                </tr>
-              </thead>
-              <tbody>
-                {summary.topics.map((t) => (
-                  <tr key={t.key}>
-                    <td>
-                      {t.label} {t.emerging ? <span className="badge emerging">Emerging</span> : null}
-                    </td>
-                    <td>{t.conversations}</td>
-                    <td>
-                      <span className="bar" style={{ ['--share' as string]: t.share }} aria-hidden="true" /> {formatShare(t.share)}
-                    </td>
-                    <td>
-                      {t.firstHalf} → {t.secondHalf}
-                    </td>
-                    <td>{t.needsReview}</td>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Topic</th>
+                    <th scope="col">Conversations</th>
+                    <th scope="col">Share</th>
+                    <th scope="col">Conversations, 1st → 2nd half</th>
+                    <th scope="col">Needs review</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {summary.topics.map((t) => (
+                    <tr key={t.key}>
+                      <td>
+                        {t.label} {t.emerging ? <span className="badge emerging" title="Its share of conversations rose between the two halves of this run, more than chance explains (corrected for the number of topics).">Rising share</span> : null}
+                      </td>
+                      <td>{t.conversations}</td>
+                      <td>
+                        <span className="bar" style={{ ['--share' as string]: t.share }} aria-hidden="true" /> {formatShare(t.share)}
+                      </td>
+                      <td>
+                        {t.firstHalf} → {t.secondHalf}
+                      </td>
+                      <td>{t.needsReview}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       </section>

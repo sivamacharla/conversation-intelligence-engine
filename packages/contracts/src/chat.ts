@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Instant } from './common';
+import { Fact, ResultScope, TrendFact, VerifiedStatement } from './facts';
 
 export const CHAT_STATUSES = ['answered', 'insufficient_evidence', 'declined', 'failed'] as const;
 
@@ -14,11 +15,13 @@ export const ChatToolResultDto = z.object({
   id: z.string(),
   tool: z.string(),
   args: z.unknown(),
-  summary: z.string(),
   insufficient: z.boolean(),
-  data: z.unknown(),
-  facts: z.array(z.unknown()).optional(),
+  scope: ResultScope.nullable().default(null),
+  facts: z.array(Fact).catch([]).default([]),
+  trends: z.array(TrendFact).catch([]).default([]),
   evidence: z.array(ChatEvidenceDto),
+  /** Only on answers stored before facts carried their own metric and subject. */
+  summary: z.string().optional(),
 });
 export type ChatToolResultDto = z.infer<typeof ChatToolResultDto>;
 
@@ -28,13 +31,20 @@ export const ChatMessageDto = z.object({
   content: z.string(),
   status: z.enum(CHAT_STATUSES).nullable(),
   toolResults: z.array(ChatToolResultDto).nullable(),
+  /** The answer sentence by sentence with its sources; null for questions and older answers. */
+  statements: z.array(VerifiedStatement).nullable().default(null),
   citations: z.array(z.string()),
   flags: z.array(z.string()),
   createdAt: Instant,
 });
 export type ChatMessageDto = z.infer<typeof ChatMessageDto>;
 
-export const ChatThreadDetailDto = ChatThreadDto.extend({ messages: z.array(ChatMessageDto) });
+export const ChatThreadDetailDto = ChatThreadDto.extend({
+  /** The newest messages, oldest first. */
+  messages: z.array(ChatMessageDto),
+  /** Pass as `before` for the page of earlier messages; null at the start of the thread. */
+  previousCursor: z.string().nullable().default(null),
+});
 export type ChatThreadDetailDto = z.infer<typeof ChatThreadDetailDto>;
 
 export const AskResponseDto = z.object({

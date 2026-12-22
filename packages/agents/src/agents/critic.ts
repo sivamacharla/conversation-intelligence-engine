@@ -3,7 +3,7 @@ import type { AgentDefinition } from '../runtime/agent';
 import { CLAIM_FIELDS, ConversationView, CRITIC_REASONS, CriticOutput, type ClaimField } from '../schemas';
 import type { Problem } from '../validators';
 
-export const CRITIC_VERSION = 'critic.v2';
+export const CRITIC_VERSION = 'critic.v3';
 
 const ClaimedField = z.object({
   status: z.enum(['present', 'explicitly_none']),
@@ -35,9 +35,9 @@ export const criticAgent: AgentDefinition<CriticInput, CriticOutput, Verdicts> =
   outputName: 'extraction_review',
   maxOutputTokens: 600,
   system:
-    'You review facts extracted from a redacted customer-support conversation. For each claim, decide whether its quotes support the value and whether anything else in the conversation contradicts it. Be strict: a quote that is only related is not support.',
+    'You review facts extracted from a redacted customer-support conversation. For each claim, decide whether its quotes support the value and whether anything else in the conversation contradicts it. Be strict: a quote that is only related is not support, and neither is a quote that merely fails to contradict the value. Check negation, sarcasm and who is speaking.',
   task: () =>
-    `For every claim give outcome pass, fail or uncertain and one reason: ${CRITIC_REASONS.join(', ')}. The "topic" claim's value is a topic key; check that its quotes show that topic. Set schemaVersion to "critic.v2".`,
+    `For every claim give outcome pass, fail or uncertain and one reason: ${CRITIC_REASONS.join(', ')}. The "topic" claim's value is a topic key; check that its quotes show that topic. Set schemaVersion to "critic.v3".`,
   data: (input) => ({
     conversation: { id: input.conversation.id, segments: input.conversation.segments.map((s) => ({ id: s.id, speaker: s.speaker, text: s.text })) },
     claims: input.claims,

@@ -130,30 +130,32 @@ export function RateList({ rows, overall, noun }: { rows: Array<{ label: string;
 
 export function RateTable({ rows, noun }: { rows: Array<{ label: string; rate: RateDto; versusRest?: GroupRateDto['versusRest']; warnings?: string[] }>; noun: string }) {
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th scope="col">Group</th>
-          <th scope="col">Rate (95% interval)</th>
-          <th scope="col">Count</th>
-          <th scope="col">vs rest</th>
-          <th scope="col">Warnings</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.label}>
-            <th scope="row">{r.label}</th>
-            <td>{formatRate(r.rate)}</td>
-            <td>
-              {r.rate.numerator} of {r.rate.denominator} {noun}
-            </td>
-            <td>{r.versusRest ? `${formatPoints(r.versusRest.difference)}${r.versusRest.pValue !== null ? ` (p = ${r.versusRest.pValue.toFixed(3)})` : ''}` : '—'}</td>
-            <td>{(r.warnings ?? []).map((w) => WARNING_LABELS[w] ?? w).join('; ') || '—'}</td>
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Group</th>
+            <th scope="col">Rate (95% interval)</th>
+            <th scope="col">Count</th>
+            <th scope="col">vs rest</th>
+            <th scope="col">Warnings</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label}>
+              <th scope="row">{r.label}</th>
+              <td>{formatRate(r.rate)}</td>
+              <td>
+                {r.rate.numerator} of {r.rate.denominator} {noun}
+              </td>
+              <td>{r.versusRest ? `${formatPoints(r.versusRest.difference)}${r.versusRest.pValue !== null ? ` (p = ${r.versusRest.pValue.toFixed(3)})` : ''}` : '—'}</td>
+              <td>{(r.warnings ?? []).map((w) => WARNING_LABELS[w] ?? w).join('; ') || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -212,37 +214,39 @@ export function TopicShift({ topics, drill }: { topics: TopicTrendDto[]; drill: 
 
 export function TopicTable({ topics }: { topics: TopicTrendDto[] }) {
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th scope="col">Topic</th>
-          <th scope="col">This window</th>
-          <th scope="col">Previous window</th>
-          <th scope="col">Change</th>
-          <th scope="col">Verified</th>
-          <th scope="col">Trend</th>
-        </tr>
-      </thead>
-      <tbody>
-        {topics.map((t) => (
-          <tr key={t.key}>
-            <th scope="row">{t.label}</th>
-            <td>
-              {formatRate(t.current.share)} · {t.current.count}
-            </td>
-            <td>
-              {formatRate(t.previous.share)} · {t.previous.count}
-            </td>
-            <td>
-              {formatPoints(t.change.difference)}
-              {t.change.pValue !== null ? ` (p = ${t.change.pValue.toFixed(3)})` : ''}
-            </td>
-            <td>{t.current.verified}</td>
-            <td>{TREND_LABELS[t.trend]}</td>
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Topic</th>
+            <th scope="col">This window</th>
+            <th scope="col">Previous window</th>
+            <th scope="col">Change</th>
+            <th scope="col">Verified</th>
+            <th scope="col">Trend</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {topics.map((t) => (
+            <tr key={t.key}>
+              <th scope="row">{t.label}</th>
+              <td>
+                {formatRate(t.current.share)} · {t.current.count}
+              </td>
+              <td>
+                {formatRate(t.previous.share)} · {t.previous.count}
+              </td>
+              <td>
+                {formatPoints(t.change.difference)}
+                {t.change.pValue !== null ? ` (p = ${t.change.pValue.toFixed(3)})` : ''}
+              </td>
+              <td>{t.current.verified}</td>
+              <td>{TREND_LABELS[t.trend]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

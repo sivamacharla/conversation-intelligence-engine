@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { createPrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
 import { createLogger, initTracing } from '@cie/observability';
@@ -12,12 +13,20 @@ const prisma = createPrismaClient(config.DATABASE_URL, (level, category, target,
 
 const worker = await startWorker({ config, prisma, logger, connection: redisConnection(config.REDIS_URL) });
 
+const health = config.WORKER_HEALTH_PORT
+  ? createServer((_req, res) => {
+      const ok = worker.healthy();
+      res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify({ status: ok ? 'ok' : 'unhealthy' }));
+    }).listen(config.WORKER_HEALTH_PORT, '127.0.0.1')
+  : null;
+
 let exiting = false;
 async function shutdown(signal: string) {
   if (exiting) return;
   exiting = true;
   logger.info({ signal }, 'shutdown requested');
   try {
+    health?.close();
     await worker.stop();
     await tracing.shutdown();
   } finally {

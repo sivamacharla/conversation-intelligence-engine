@@ -23,13 +23,14 @@ export function toMe(session: SessionContext, demoMode: boolean): MeDto {
   };
 }
 
+/** httpOnly keeps the token from page scripts; Secure whenever the site is served over HTTPS, which production requires. */
+export const cookieOptions = (config: AppConfig) => ({ httpOnly: true, sameSite: 'strict' as const, secure: config.nodeEnv === 'production', path: '/' });
+
 export const authRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config: AppConfig }> = (app, { prisma, config }, done) => {
-  const cookieOptions = {
-    httpOnly: true,
-    sameSite: 'strict' as const,
-    secure: config.nodeEnv === 'production',
-    path: '/',
-  };
+  const cookie = cookieOptions(config);
+
+  /** Which sign-in the web app should show. */
+  app.get('/v1/auth/mode', () => ({ mode: config.demoLoginEnabled ? ('demo' as const) : ('password' as const) }));
 
   app.get('/v1/auth/demo-users', async () => {
     if (!config.demoLoginEnabled) throw new AppError('not_found', 'Demo login is disabled.');
@@ -42,16 +43,16 @@ export const authRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config: A
     const membership = await findDemoMembership(prisma, body.email);
     if (!membership) throw new AppError('unauthenticated', 'That is not a demo account.');
     const { token, expiresAt } = await createSession(prisma, { ...membership, ttlMs: config.sessionTtlMs });
-    const session = await resolveSession(prisma, token);
+    const session = await resolveSession(prisma, token, config.sessionPolicy);
     if (!session) throw new AppError('internal_error', 'The session could not be created.');
-    reply.setCookie(SESSION_COOKIE, token, { ...cookieOptions, expires: expiresAt });
+    reply.setCookie(SESSION_COOKIE, token, { ...cookie, expires: expiresAt });
     request.log.info({ org: session.organizationSlug, role: session.role }, 'demo login');
     return { me: toMe(session, true), ...(body.issueBearerToken ? { token } : {}) };
   });
 
   app.post('/v1/auth/logout', { preHandler: requireAuth }, async (request, reply) => {
     await revokeSession(prisma, sessionOf(request).sessionId);
-    reply.clearCookie(SESSION_COOKIE, cookieOptions);
+    reply.clearCookie(SESSION_COOKIE, cookie);
     return reply.code(204).send();
   });
 

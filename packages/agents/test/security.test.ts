@@ -66,7 +66,7 @@ describe('AI security: model output handling', () => {
     return [{ segmentId: seg.id, start: at, end: at + quote.length, quote }];
   };
   const base = (): ExtractionOutput => ({
-    schemaVersion: 'extraction.v2',
+    schemaVersion: 'extraction.v3',
     intent: { status: 'present', value: 'Dispute a charge', evidence: ev(0, 'charged twice') },
     product: { status: 'not_mentioned' },
     issue: { status: 'present', value: 'Charged twice', evidence: ev(0, 'charged twice') },

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { extractWithCritic, mockHandlers, suspectedInjectionSegmentIds, type ConversationView, type ExtractionRecord, type TaxonomyTopic } from '@cie/agents';
+import { wilson } from '@cie/contracts';
 import { DEFAULT_LIMITS, normalizeRecord } from '@cie/ingestion';
 import { BudgetTracker, MockProvider, withBudget, withInstrumentation, withRetries, type LlmCallRecord, type LlmProvider } from '@cie/providers';
 import { z } from 'zod';
@@ -11,8 +12,8 @@ type GoldField = (typeof GOLD_FIELDS)[number];
 
 const GoldCase = z
   .object({
-    id: z.string().regex(/^gold-\d{3}$/),
-    category: z.enum(['conflicting_claims', 'sarcasm', 'negation', 'multiple_products', 'unresolved_complaint', 'ambiguous_urgency', 'missing_info', 'multilingual', 'injection', 'distractor', 'control']),
+    id: z.string().regex(/^(?:gold|held)-\d{3}$/),
+    category: z.enum(['conflicting_claims', 'sarcasm', 'negation', 'multiple_products', 'unresolved_complaint', 'ambiguous_urgency', 'missing_info', 'multilingual', 'injection', 'distractor', 'control', 'mixed_sentiment', 'language_switching', 'wrong_speakers', 'unsupported_cause', 'wrong_numbers', 'ambiguous_evidence', 'unmentioned', 'distribution_shift', 'explicit_urgency']),
     region: z.string().optional(),
     transcript: z.string().min(1),
     /** null means the conversation does not say: the right output is to abstain. */
@@ -24,6 +25,8 @@ export type GoldCase = z.infer<typeof GoldCase>;
 
 export const GoldManifest = z.object({
   version: z.string(),
+  /** Rules and prompts may be worked on with the development set only; the held-out set is for reporting. */
+  purpose: z.enum(['development', 'held-out']).default('development'),
   cases: z.number().int().positive(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   labelledBy: z.string(),
@@ -63,6 +66,11 @@ interface Counts {
 }
 const empty = (): Counts => ({ tp: 0, fp: 0, fn: 0, abstainedCorrectly: 0, shouldAbstain: 0 });
 const ratio = (a: number, b: number) => (b ? a / b : null);
+/** A share with its 95% interval: with a few dozen cases it is wide, and a report should show that. */
+const share = (correct: number, total: number) => {
+  const w = wilson(correct, total);
+  return { correct, total, rate: w.rate, low: w.low, high: w.high };
+};
 const prf = (c: Counts) => {
   const precision = ratio(c.tp, c.tp + c.fp);
   const recall = ratio(c.tp, c.tp + c.fn);
@@ -126,9 +134,15 @@ export interface GoldReport {
   version: string;
   provider: { name: string; model: string; kind: 'mock' | 'model' };
   disclaimer: string;
-  dataset: { path: string; cases: number; byCategory: Record<string, number>; review: GoldManifest['review'] | null; labelledBy: string | null };
+  dataset: { path: string; purpose: GoldManifest['purpose']; cases: number; byCategory: Record<string, number>; review: GoldManifest['review'] | null; labelledBy: string | null };
   metrics: {
-    topicAccuracy: { correct: number; total: number; rate: number | null };
+    topicAccuracy: { correct: number; total: number; rate: number | null; low: number | null; high: number | null };
+    /**
+     * Did the system understand the conversation: the share of cases where the topic and all four fields
+     * are right, abstentions included. Independent of quoting: a wrong value with an exact quote is wrong.
+     */
+    semanticCorrectness: { correct: number; total: number; rate: number | null; low: number | null; high: number | null };
+    falsePositives: number;
     fields: Record<GoldField, ReturnType<typeof prf>>;
     micro: ReturnType<typeof prf>;
     grounding: { grounded: number; spans: number; rate: number | null };
@@ -143,7 +157,7 @@ export interface GoldReport {
 }
 
 export const GOLD_MOCK_DISCLAIMER =
-  'Provider: mock (deterministic keyword rules written against the synthetic generator, not against these cases). This measures how the pipeline, validators and critic behave on hard cases; it is not language-model accuracy. Real-model accuracy is not measured here: it needs a configured provider and your approval to spend money.';
+  'Provider: mock (deterministic keyword rules). The rules were revised with the development set in view and never with the held-out set; both sets were written by the same author, so neither shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.';
 
 export async function runGoldEval(options: { path: string; manifest?: GoldManifest | null; provider?: LlmProvider; maxRounds?: number }): Promise<GoldReport> {
   const cases = loadGold(options.path);
@@ -201,9 +215,11 @@ export async function runGoldEval(options: { path: string; manifest?: GoldManife
     version: GOLD_EVAL_VERSION,
     provider: { name: base.name, model: base.model, kind: isMock ? 'mock' : 'model' },
     disclaimer: isMock ? GOLD_MOCK_DISCLAIMER : 'Real-model run. Compare only with other real-model runs on the same gold version.',
-    dataset: { path: options.path, cases: cases.length, byCategory: counts, review: options.manifest?.review ?? null, labelledBy: options.manifest?.labelledBy ?? null },
+    dataset: { path: options.path, purpose: options.manifest?.purpose ?? 'development', cases: cases.length, byCategory: counts, review: options.manifest?.review ?? null, labelledBy: options.manifest?.labelledBy ?? null },
     metrics: {
-      topicAccuracy: { correct: totals.topic, total: cases.length, rate: ratio(totals.topic, cases.length) },
+      topicAccuracy: share(totals.topic, cases.length),
+      semanticCorrectness: share(out.filter((c) => c.misses.length === 0).length, cases.length),
+      falsePositives: micro.fp,
       fields: Object.fromEntries(GOLD_FIELDS.map((n) => [n, prf(fields[n])])) as GoldReport['metrics']['fields'],
       micro: prf(micro),
       grounding: { grounded: totals.grounded, spans: totals.spans, rate: ratio(totals.grounded, totals.spans) },

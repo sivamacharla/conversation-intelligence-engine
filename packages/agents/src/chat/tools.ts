@@ -1,3 +1,4 @@
+import type { Fact, ResultScope, TrendFact } from '@cie/contracts';
 import { z } from 'zod';
 
 /**
@@ -11,9 +12,12 @@ export const CHAT_FIELDS = ['intent', 'product', 'issue', 'sentiment', 'urgency'
 
 const TopicKey = z.string().regex(/^[a-z][a-z0-9_]{1,48}$/);
 
+/** Limits a tool to the last N days of data; without it the tool covers all data. */
+const Days = z.number().int().min(1).max(366).optional();
+
 export const ToolArgs = {
-  topic_overview: z.object({}).strict(),
-  rate_by_group: z.object({ metric: z.enum(CHAT_METRICS), dimension: z.enum(CHAT_DIMENSIONS) }).strict(),
+  topic_overview: z.object({ days: Days }).strict(),
+  rate_by_group: z.object({ metric: z.enum(CHAT_METRICS), dimension: z.enum(CHAT_DIMENSIONS), days: Days }).strict(),
   compare_windows: z.object({ days: z.number().int().min(1).max(90).default(7) }).strict(),
   find_evidence: z
     .object({
@@ -29,19 +33,12 @@ export type ToolName = keyof typeof ToolArgs;
 export const TOOL_NAMES = Object.keys(ToolArgs) as ToolName[];
 
 export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
-  topic_overview: 'Topic counts and shares for all analysed conversations, with 95% intervals and the denominator.',
-  rate_by_group: 'A rate (resolution, unresolved, complaint, negative sentiment) per product, region or topic, with intervals and comparison warnings.',
+  topic_overview: 'Share of analysed conversations per topic, over all data or the last N days (days).',
+  rate_by_group: 'A rate (resolution_rate, unresolved_rate, complaint_rate, negative_sentiment_rate) per product, region or topic, over all data or the last N days (days).',
   compare_windows: 'Topic shares in the last N days of data versus the N days before, with significance.',
   find_evidence: 'Exact transcript quotes behind verified extractions, filtered by topic and/or field value.',
   search_transcripts: 'Conversations whose redacted transcript contains the text (case-insensitive), with a short excerpt.',
 };
-
-/** A number a tool returned, in every form an answer may legitimately write it. */
-export interface Fact {
-  value: number;
-  /** "37%" style renderings of rates are added by the verifier. */
-  kind: 'count' | 'rate';
-}
 
 export interface EvidenceItem {
   id: string;
@@ -57,16 +54,25 @@ export interface ToolResult {
   id: string;
   tool: ToolName;
   args: unknown;
-  /** Structured data shown to the composer (never transcript instructions it should follow). */
-  data: unknown;
+  /** The period and coverage behind this result; null for tools that only find examples. */
+  scope: ResultScope | null;
+  /** The only numbers an answer may use, each with its metric, subject, period and denominator. */
   facts: Fact[];
+  trends: TrendFact[];
+  /** Example quotes. How many were returned is a display limit, not a statistic, so it is never a fact (M310). */
   evidence: EvidenceItem[];
   /** True when nothing in the result reaches the minimum support or the result is empty. */
   insufficient: boolean;
-  summary: string;
 }
 
 /** Implemented by the server (organization-scoped, read-only, time-limited, size-limited). */
 export interface ChatToolBackend {
-  run(tool: ToolName, args: unknown): Promise<Omit<ToolResult, 'id' | 'tool' | 'args'>>;
+  run(tool: ToolName, args: unknown): Promise<ToolOutput>;
+  /**
+   * The ids of the given items that are not exact text of the named segment, of the named
+   * conversation, in the caller's organization. Checked again right before an answer is shown.
+   */
+  rejectEvidence(items: readonly EvidenceItem[]): Promise<string[]>;
 }
+
+export type ToolOutput = Omit<ToolResult, 'id' | 'tool' | 'args'>;

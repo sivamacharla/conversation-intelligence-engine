@@ -1,4 +1,4 @@
-# API (milestones 1 to 3)
+# API (milestones 1 to 4)
 
 Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through the Vite proxy on
 `http://localhost:5190`.
@@ -9,7 +9,16 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
   `SameSite=Strict` cookie named `cie_session`. API clients may add `"issueBearerToken": true` to
   get the token in the body and send it as `Authorization: Bearer <token>`. The web app never requests this.
 - Demo login exists only when `DEMO_LOGIN_ENABLED=true`. The API refuses to start with it enabled
-  when `NODE_ENV=production`.
+  when `NODE_ENV=production`. With it off, people use passwords; exactly one of the two is on, and
+  `GET /v1/auth/mode` says which.
+- `POST /v1/auth/login` with `{ email, password, organizationSlug? }` sets the same cookie. Someone who
+  belongs to several organizations gets the list to choose from. Every failure is the same `401`,
+  whether the account exists, is locked or the password is wrong. Repeated failures lock the account
+  for a growing time.
+- Accounts are created only by invitation: `POST /v1/auth/accept-invitation` with `{ token, password }`.
+  A token works once and for seven days. Passwords have at least 12 characters.
+- A session ends after `SESSION_TTL_HOURS`, or earlier after `SESSION_IDLE_MINUTES` without use.
+  Changing a password ends the account's other sessions.
 - Cookie-authenticated `POST` requests must send `X-CIE-Client: web` (CSRF check). Bearer requests do not.
 - The server stores only a SHA-256 hash of each token. The role is re-read from the membership on every request.
 
@@ -21,6 +30,10 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/health/ready` | none | Database reachable (`503` otherwise) |
 | GET | `/v1/auth/demo-users` | none | Demo mode only |
 | POST | `/v1/auth/demo-login` | none | Rate-limited (default 20/min per IP) |
+| GET | `/v1/auth/mode` | none | `demo` or `password` |
+| POST | `/v1/auth/login` | none | Password sign-in; rate-limited like demo login |
+| POST | `/v1/auth/accept-invitation` | none | Joins an organization; rate-limited |
+| POST | `/v1/auth/password` | signed in | Changes the caller's password (`204`) |
 | POST | `/v1/auth/logout` | signed in | Revokes the session, clears the cookie (`204`) |
 | GET | `/v1/me` | signed in | User, organization, role, permissions |
 | GET | `/v1/ingestion/limits` | `ingestion:read` | Size, row and field limits |
@@ -41,11 +54,16 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/v1/analysis/conversations/:id/extraction` | `analysis:read` | Newest extraction: fields with review state, critic verdict and exact evidence; `404` if never analysed |
 | POST | `/v1/analysis/tasks/:id/replay` | `analysis:admin` (admin) | Puts a dead-lettered task back in the queue while its run is still running; otherwise `409` |
 | POST | `/v1/ingestion/jobs` | `ingestion:create` | Asynchronous upload: stores the file, queues a job, `202` with the job. `429` while 5 jobs are waiting for the organization. See below |
+| GET | `/v1/ingestion/jobs` | `ingestion:read` | The latest jobs with progress (`processedBytes` of `byteSize`) |
+| POST | `/v1/ingestion/jobs/:id/cancel` | `ingestion:create` | Cancels a waiting job at once and a running one at its next step; `409` when finished |
+| POST | `/v1/audio/jobs` | `ingestion:create` | Uploads a WAV or MP3 recording for transcription (`202`). See below |
+| GET | `/v1/audio/jobs`, `/v1/audio/jobs/:id` | `ingestion:read` | Transcription jobs; the list also gives the size limit |
+| POST | `/v1/audio/jobs/:id/cancel` | `ingestion:create` | Cancels a transcription |
 | GET | `/v1/ingestion/jobs/:id` | `ingestion:read` | Job status, attempts, batch id once done; `404` for another tenant |
 | GET | `/v1/intelligence/overview` | `analysis:read` | Exact SQL analytics for a window: coverage, topic trends, sentiment, resolution and complaint rates by group, weekly counts. See below |
 | POST | `/v1/chat/threads` | `chat:use` (every role) | New chat thread (`201`) |
 | GET | `/v1/chat/threads` | `chat:use` | The caller's own threads only |
-| GET | `/v1/chat/threads/:id` | `chat:use` | A thread with its messages; `404` unless it is the caller's |
+| GET | `/v1/chat/threads/:id` | `chat:use` | A thread with its newest messages; `before` = `previousCursor` for older ones; `404` unless it is the caller's |
 | POST | `/v1/chat/threads/:id/messages` | `chat:use` | Ask a question; rate-limited (default 20/min). See below |
 | POST | `/v1/insights/generate` | `actions:propose` (admin, analyst) | Derives insights from the overview for a window; idempotent per insight |
 | GET | `/v1/insights` | `analysis:read` | Insights, newest first |
@@ -60,6 +78,16 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/v1/feedback/summary` | `analysis:read` | Feedback by output type and producing prompt/model version, with a 95% interval |
 | GET | `/v1/feedback/export` | `analysis:admin` | Extraction-field feedback as JSON lines, for building an evaluation set |
 | GET | `/v1/prompts` | `analysis:read` | Every prompt version with a SHA-256 of its text (no prompt text) |
+| GET | `/v1/usage` | `analysis:admin` | Spending today and this month (UTC), money held for calls in flight, and the limits |
+| POST | `/v1/usage/limits` | `analysis:admin` | `{ dailyCostUsd, monthlyCostUsd }`. Without limits no paid call is made |
+| GET | `/v1/members` | `members:manage` (admin) | Members and open invitations |
+| POST | `/v1/members/invitations` | `members:manage` | Returns a one-time token; no email is sent. Not in demo mode |
+| POST | `/v1/members/:id/role`, `/v1/members/:id/remove` | `members:manage` | The last administrator cannot be removed or demoted |
+| GET | `/v1/audit` | `audit:read` (admin) | Audit trail, newest first, keyset pages |
+| GET, POST | `/v1/organization/retention` | `data:manage` (admin) | `{ days }`: 1-3650, or `null` to keep conversations |
+| GET | `/v1/organization/export` | `data:manage` | Everything the organization stored, as streamed JSON lines |
+| POST | `/v1/conversations/:id/delete` | `data:manage` | Deletes a conversation and every quote taken from it (`204`) |
+| POST | `/v1/organization/delete` | `data:manage` | `{ confirm: "<short name>" }` deletes the organization and all its data (`204`). Not in demo mode |
 | GET | `/v1/ops/metrics` | `analysis:admin` | Measured LLM calls, tokens, cost and latency; task throughput and retries; queue depth; this process's request latency. `window` = `1h`, `24h` (default) or `7d` |
 
 ### Upload responses
@@ -166,6 +194,25 @@ job; the worker ingests it with the normal ingestion service and removes the fil
 - The stored path is never returned. The API and worker must share the storage directory
   (`INGEST_STORAGE_DIR`, default the OS temp directory); see SECURITY.md.
 
+### Recordings
+
+`POST /v1/audio/jobs` takes `multipart/form-data` with the text fields `startedAt` (ISO time with
+offset, required), `product`, `region`, `team` and `externalId` (optional) **before** the field `file`.
+
+- WAV (PCM) or MP3, up to `AUDIO_MAX_UPLOAD_BYTES` (50 MB). The content must match the extension; it is
+  checked before anything is stored: `415` for another format, `422` for damaged, empty, too short or
+  too long recordings.
+- The same recording again returns the existing job (`200`, `"duplicate": true`), so it is transcribed
+  and paid for once, unless it failed or was cancelled. At most 5 jobs wait per organization (`429`).
+- A worker transcribes it, masks personal data in the text, and stores an ordinary conversation whose
+  segments also have times, confidence and an overlap mark. The unmasked transcript is never written
+  to the database or the logs. The recording is deleted when the job ends.
+- With `TRANSCRIPTION_PROVIDER=mock` (the default) the text is a fixed stand-in that does not come from
+  the audio; the job says so in `provider`. The only real adapter speaks the OpenAI-compatible
+  `/v1/audio/transcriptions` format, is opt-in, needs a price, and counts against the spending limits.
+  It was tested against a fake server only. If the service returns no speaker labels, every segment's
+  speaker is `unknown`.
+
 ### Intelligence overview
 
 `GET /v1/intelligence/overview?from=…&to=…[&product=…][&region=…][&minSupport=10][&taxonomyVersionId=…]`
@@ -183,6 +230,10 @@ job; the worker ingests it with the normal ingestion service and removes the fil
   whose evidence the critic checked) or `all_extractions` (topic counts, verified or not).
 - A topic trend is `rising` or `falling` only when the change is significant and both windows reach
   the minimum support; otherwise `stable` or `insufficient_data`.
+- With several groups or topics on one page, p-values are corrected for the number of comparisons
+  (Holm; for chat comparisons and rankings Bonferroni over all pairs), so "significant" holds for the page.
+- Topic trends compare shares of analysed conversations, not volume: twice as many calls with the
+  same mix is not a rising topic.
 - Queries run in a read-only transaction with a statement timeout.
 
 ### Chat
@@ -192,12 +243,20 @@ job; the worker ingests it with the normal ingestion service and removes the fil
 The planner (model) may only choose from five read-only tools with strict, typed arguments:
 `topic_overview`, `rate_by_group`, `compare_windows`, `find_evidence`, `search_transcripts`. Each runs
 fixed, parameterised SQL scoped to the caller's organization in a read-only transaction with a
-timeout and a result limit. No SQL written by a model is ever executed. The composer's answer is
-checked: every number must equal a figure the tools returned, and every citation (`[r1]` for a tool
-result, `[e1]` for a quote) must exist. If the check fails, the answer falls back to the tool
-summaries (`fallback_used`) or reports `failed`.
+timeout and a result limit. No SQL written by a model is ever executed.
 
-Response: `{ "message": { id, role, content, status, toolResults, citations, flags, createdAt },
+The composer (model) does not write the answer. It returns claims that point at results by id: a
+fact, a comparison of two facts, a ranking, a trend, a quote, or a fixed limitation. The server checks
+each claim and writes its sentence, so every number carries its metric, subject, period, numerator,
+denominator and citation. Claims the results do not support are dropped; if none is left, the
+server answers from the results itself (`fallback_used`) or says there is not enough evidence.
+Questions about causes get the counts and a fixed sentence that they do not show a cause.
+
+`statements` lists the sentences: `{ type, text, citation, facts, evidence }`. Each fact is
+`{ id, metric, subject, window, numerator, denominator, value, low, high, sufficient }`. One question
+is answered at a time per thread; another one meanwhile gets `409`.
+
+Response: `{ "message": { id, role, content, status, statements, toolResults, citations, flags, createdAt },
 "usage": { requests, inputTokens, outputTokens, estimated } }`. `status` is `answered`,
 `insufficient_evidence` (the data does not reach the minimum support), `declined` (asks to change
 data, contact anyone, reveal personal data, or is out of scope) or `failed`. At most four model

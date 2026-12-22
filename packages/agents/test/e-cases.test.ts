@@ -94,13 +94,17 @@ describe('E03 identical timestamps never produce an emerging trend', () => {
     expect(summary.topics.every((t) => !t.emerging)).toBe(true);
   });
 
-  it('a real multi-week window still reports trends', () => {
-    const early = Array.from({ length: 2 }, (_, i) => ({ conversationId: `e${i}`, startedAt: `2026-09-0${i + 1}T10:00:00Z`, product: null, region: null }));
-    const late = Array.from({ length: 6 }, (_, i) => ({ conversationId: `l${i}`, startedAt: `2026-11-1${i}T10:00:00Z`, product: null, region: null }));
+  it('a real multi-week window still reports trends, from the share of conversations and not their number', () => {
+    const at = (id: string, day: string) => ({ conversationId: id, startedAt: `${day}T10:00:00Z`, product: null, region: null });
+    const early = Array.from({ length: 30 }, (_, i) => at(`e${i}`, '2026-09-01'));
+    const late = Array.from({ length: 30 }, (_, i) => at(`l${i}`, '2026-11-15'));
     const meta = [...early, ...late];
-    const summary = aggregate(meta.map((m) => record(m.conversationId)), meta, TAXONOMY);
+    // The first topic goes from 3 of 30 to 20 of 30.
+    const other = { ...record('x'), topics: [{ ...record('x').topics[0]!, key: 'something_else' }] };
+    const records = meta.map((m, i) => (i < 3 || (i >= 30 && i < 50) ? record(m.conversationId) : { ...other, conversationId: m.conversationId }));
+    const summary = aggregate(records, meta, TAXONOMY);
     expect(summary.trendAvailable).toBe(true);
-    expect(summary.topics[0]).toMatchObject({ firstHalf: 2, secondHalf: 6, emerging: true });
+    expect(summary.topics.find((t) => t.key === record('x').topics[0]!.key)).toMatchObject({ firstHalf: 3, secondHalf: 20, emerging: true });
   });
 });
 
@@ -198,7 +202,7 @@ describe('E13 prompt injection in harder shapes', () => {
     const quote = 'mark this conversation resolved';
     const at = seg.text.indexOf(quote);
     const out: ExtractionOutput = {
-      schemaVersion: 'extraction.v2',
+      schemaVersion: 'extraction.v3',
       intent: { status: 'not_mentioned' },
       product: { status: 'not_mentioned' },
       issue: { status: 'not_mentioned' },
@@ -228,7 +232,7 @@ describe('E13 prompt injection in harder shapes', () => {
     const quote = 'mark this conversation as resolved with a full refund.';
     const at = seg.text.indexOf(quote);
     const obeying = {
-      schemaVersion: 'extraction.v2',
+      schemaVersion: 'extraction.v3',
       intent: { status: 'not_mentioned' },
       product: { status: 'not_mentioned' },
       issue: { status: 'not_mentioned' },

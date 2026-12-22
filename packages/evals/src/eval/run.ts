@@ -61,7 +61,10 @@ export async function runMockEval(options: EvalOptions) {
 
   const topic = { exact: 0, total: 0 };
   const purity = new Map<string, Map<string, number>>();
-  const fields = { sentiment: [0, 0], resolution: [0, 0], urgency: [0, 0], product: [0, 0] } as Record<string, [number, number]>;
+  // Urgency and product are not scored here. The generator draws urgency at random and never writes it
+  // into the transcript, and its product is call metadata the text may not mention, so agreement with
+  // those labels would measure chance. The gold sets score both.
+  const fields = { sentiment: [0, 0], resolution: [0, 0] } as Record<string, [number, number]>;
   let invalid = 0;
   let spans = 0;
   let leaks = 0;
@@ -77,7 +80,7 @@ export async function runMockEval(options: EvalOptions) {
     const bucket = purity.get(primary) ?? new Map<string, number>();
     bucket.set(c.label.topic, (bucket.get(c.label.topic) ?? 0) + 1);
     purity.set(primary, bucket);
-    const expected: Record<string, string | null> = { sentiment: c.label.sentiment, resolution: c.label.outcome, urgency: c.label.urgency, product: c.label.product };
+    const expected: Record<string, string | null> = { sentiment: c.label.sentiment, resolution: c.label.outcome };
     for (const name of Object.keys(fields)) {
       const f = r.fields[name as keyof typeof r.fields];
       if (f.status === 'present' && f.review === 'accepted' && expected[name]) {
@@ -129,8 +132,6 @@ export async function runMockEval(options: EvalOptions) {
       topicPurity: rate(pureCount, topic.total),
       sentiment: rate(...fields.sentiment!),
       resolution: rate(...fields.resolution!),
-      urgency: rate(...fields.urgency!),
-      product: rate(...fields.product!),
       abstentionRate: fieldCount ? notMentioned / fieldCount : null,
       evidenceSpans: spans,
       invalidEvidenceSpans: invalid,

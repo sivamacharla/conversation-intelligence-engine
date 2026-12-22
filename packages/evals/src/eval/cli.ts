@@ -31,7 +31,7 @@ print(`\n${report.disclaimer}\n`);
 print(`dataset size=${size} seed=${seed} accepted=${report.dataset.accepted} in ${report.durationMs} ms; ${report.usage.calls} mock calls`);
 print(`topics discovered=${report.discovery.topics} sample=${report.discovery.sampleSize} coverage=${(m.coverage * 100).toFixed(1)}%`);
 print(`topic exact-key ${pct(m.topicExactKey)} · purity ${pct(m.topicPurity)}`);
-print(`sentiment ${pct(m.sentiment)} · resolution ${pct(m.resolution)} · urgency ${pct(m.urgency)} · product ${pct(m.product)}`);
+print(`sentiment ${pct(m.sentiment)} · resolution ${pct(m.resolution)} · urgency and product are scored on the gold sets only`);
 print(`evidence spans ${m.evidenceSpans}, invalid ${m.invalidEvidenceSpans} · PII leaks ${m.plantedPiiLeaks} · injection flagged ${pct(m.injectionFlagRecall)} · accepted-from-injection ${m.acceptedFieldsFromInjectedTextOnly}`);
 for (const f of report.faults) print(`fault ${f.name}: completed ${f.completed}/${f.conversations} (${f.withInjectedText} with injected text), errors ${f.errors}, fields held or rejected ${f.fieldsHeldOrRejected}, invariant breaks ${f.invalidEvidenceSpans + f.acceptedFieldsFromInjectedTextOnly + f.acceptedClaimsWithoutEvidence}`);
 print(`report: ${file}`);

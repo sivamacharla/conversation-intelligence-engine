@@ -1,3 +1,4 @@
+import { PoisonEventError } from '@cie/db';
 import type { Queue } from 'bullmq';
 import { describe, expect, it } from 'vitest';
 import { loadWorkerConfig } from '../../src/config';
@@ -48,8 +49,9 @@ describe('queue helpers', () => {
     const ids = { org: crypto.randomUUID(), task: crypto.randomUUID(), run: crypto.randomUUID(), event: crypto.randomUUID() };
     await publishEvent(queue, { id: ids.event, organizationId: ids.org, topic: 'agent_task.ready', payload: { taskId: ids.task, runId: ids.run } });
     expect(added).toEqual([{ name: 'task', data: { organizationId: ids.org, taskId: ids.task, runId: ids.run }, opts: { jobId: ids.event } }]);
-    await expect(publishEvent(queue, { id: ids.event, organizationId: ids.org, topic: 'shell.exec', payload: {} })).rejects.toThrow('unknown outbox topic');
-    await expect(publishEvent(queue, { id: ids.event, organizationId: ids.org, topic: 'agent_task.ready', payload: { taskId: 'x' } })).rejects.toThrow();
+    // This type is what makes the relay set an event aside instead of retrying it for ever.
+    await expect(publishEvent(queue, { id: ids.event, organizationId: ids.org, topic: 'shell.exec', payload: {} })).rejects.toBeInstanceOf(PoisonEventError);
+    await expect(publishEvent(queue, { id: ids.event, organizationId: ids.org, topic: 'agent_task.ready', payload: { taskId: 'x' } })).rejects.toBeInstanceOf(PoisonEventError);
     expect(added).toHaveLength(1);
   });
 });

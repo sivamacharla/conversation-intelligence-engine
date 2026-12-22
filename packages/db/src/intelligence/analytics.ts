@@ -3,6 +3,8 @@ import {
   AppError,
   compareRates,
   comparisonWarnings,
+  holmSignificant,
+  RATE_DEFINITIONS,
   wilson,
   type GroupRateDto,
   type IntelligenceOverviewDto,
@@ -11,7 +13,7 @@ import {
   type StratumCounts,
   type TopicTrendDto,
 } from '@cie/contracts';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 
 /** Exact counts for one (topic, product, region, week) cell of the window. */
 export interface Cell {
@@ -32,6 +34,8 @@ export interface Cell {
   sentimentUnverified: number;
   resolutionClaims: number;
   resolved: number;
+  /** Every verified outcome other than "resolved": the numerator of the unresolved rate everywhere (R313). */
+  notResolved: number;
   unresolved: number;
   escalated: number;
   callback: number;
@@ -56,21 +60,42 @@ export interface AnalyticsFilter {
  * is cancelled by PostgreSQL instead of holding a connection.
  */
 export async function readOnly<T>(prisma: PrismaClient, timeoutMs: number, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  const limit = Math.max(100, Math.min(60_000, Math.floor(timeoutMs)));
   return prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-    await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${Math.max(100, Math.min(60_000, Math.floor(timeoutMs)))}`);
+    await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${limit}`);
+    // Grouping a large window sorts wide rows; the 4 MB default would spill them to disk. Bounded per query.
+    await tx.$executeRawUnsafe(`SET LOCAL work_mem = '32MB'`);
+    // After five runs PostgreSQL may reuse one plan for every value; optional filters ("$1 IS NULL OR ...")
+    // and topic keys make that plan several times slower than planning again (docs/BENCHMARKS.md).
+    await tx.$executeRawUnsafe('SET LOCAL plan_cache_mode = force_custom_plan');
     return fn(tx);
-  });
+    // Prisma's default closes a transaction after 5 seconds, sooner than `limit`. Callers run at most two long queries.
+  }, { timeout: 2 * limit + 1_000 });
 }
 
 /**
- * One query, grouped by topic, product, region and ISO week (UTC): every number on the dashboard is
- * summed from these exact integer counts, so the numbers always agree with each other. The latest
- * extraction per conversation within the taxonomy is used. Every condition is a bound parameter.
+ * Runs a query built on latestExtractions. PostgreSQL has no statistics about a new customer, a new
+ * topic list or a fresh database until its next automatic ANALYZE; it then expects one row, picks
+ * nested loops and repeats the whole `latest` step for every conversation (cubic: 1,500 conversations
+ * did not finish in 20 seconds). All joins here are equalities, so hash joins always apply and keep
+ * the time proportional to the data, whatever the statistics say.
  */
-export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilter): Promise<Cell[]> {
-  const rows = await tx.$queryRaw<Array<Record<string, unknown>>>`
-    WITH scope AS (
+export async function queryLatest<T>(tx: Prisma.TransactionClient, sql: Prisma.Sql): Promise<T[]> {
+  await tx.$executeRawUnsafe('SET LOCAL enable_nestloop = off');
+  const rows = await tx.$queryRaw<T[]>(sql);
+  await tx.$executeRawUnsafe('SET LOCAL enable_nestloop = on');
+  return rows;
+}
+
+/**
+ * CTEs `scope` (conversations in the window and filters) and `latest` (each one's newest extraction
+ * within the taxonomy). Counts and quotes both start from these, so a quote can never come from
+ * outside the window (R302) or from an extraction that a newer one replaced (R304). Run it with queryLatest.
+ */
+export function latestExtractions(f: AnalyticsFilter): Prisma.Sql {
+  return Prisma.sql`
+    scope AS (
       SELECT c.id, COALESCE(c.product, ${MISSING}) AS product, COALESCE(c.region, ${MISSING}) AS region, date_trunc('week', c.started_at AT TIME ZONE 'UTC') AS week
       FROM conversations c
       WHERE c.organization_id = ${f.organizationId}::uuid AND c.started_at >= ${f.from} AND c.started_at < ${f.to}
@@ -82,7 +107,16 @@ export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilt
       FROM extractions e JOIN scope s ON s.id = e.conversation_id
       WHERE e.organization_id = ${f.organizationId}::uuid AND e.taxonomy_version_id = ${f.taxonomyVersionId}::uuid
       ORDER BY e.conversation_id, e.created_at DESC, e.id DESC
-    ),
+    )`;
+}
+
+/**
+ * One query, grouped by topic, product, region and ISO week (UTC): every number on the dashboard is
+ * summed from these exact integer counts, so the numbers always agree with each other. The latest
+ * extraction per conversation within the taxonomy is used. Every condition is a bound parameter.
+ */
+export const windowCellsSql = (f: AnalyticsFilter): Prisma.Sql => Prisma.sql`
+    WITH ${latestExtractions(f)},
     rows AS (
       SELECT s.product, s.region, s.week, l.id IS NOT NULL AS analysed, l.status,
              COALESCE(t.key, ${NOT_ANALYSED}) AS topic, t.label, ta.review AS topic_review,
@@ -117,6 +151,10 @@ export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilt
     FROM rows
     GROUP BY topic, label, product, region, week
     ORDER BY topic, product, region, week`;
+
+/** Runs windowCellsSql. */
+export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilter): Promise<Cell[]> {
+  const rows = await queryLatest<Record<string, unknown>>(tx, windowCellsSql(f));
   return rows.map((r) => ({
     topic: String(r.topic),
     label: typeof r.label === 'string' ? r.label : null,
@@ -135,6 +173,7 @@ export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilt
     sentimentUnverified: Number(r.sentiment_unverified),
     resolutionClaims: Number(r.resolution_claims),
     resolved: Number(r.resolved),
+    notResolved: Number(r.resolution_claims) - Number(r.resolved),
     unresolved: Number(r.unresolved),
     escalated: Number(r.escalated),
     callback: Number(r.callback),
@@ -168,13 +207,16 @@ export function groupRates(cells: Cell[], key: (c: Cell) => string, num: Measure
     .filter((g) => g.n > 0)
     .sort((a, b) => b.n - a.n || a.group.localeCompare(b.group))
     .slice(0, ANALYTICS_LIMITS.maxGroups);
-  return groups.map((g) => {
-    const rest = cells.filter((c) => key(c) !== g.group);
-    const rate = wilson(g.k, g.n, minSupport);
-    const other = wilson(sum(rest, num), sum(rest, den), minSupport);
-    const diff = compareRates(rate, other);
+  const total = { k: sum(cells, num), n: sum(cells, den) };
+  const rates = groups.map((g) => ({ rate: wilson(g.k, g.n, minSupport), other: wilson(total.k - g.k, total.n - g.n, minSupport) }));
+  // All groups are read side by side, so their tests are corrected together (R314).
+  const diffs = holmSignificant(rates.map((r) => compareRates(r.rate, r.other)));
+  return groups.map((g, i) => {
+    const { rate, other } = rates[i]!;
+    const diff = diffs[i]!;
     let strata: StratumCounts[] | undefined;
     if (stratum) {
+      const rest = cells.filter((c) => key(c) !== g.group);
       const names = new Set([...g.cs, ...rest].map(stratum));
       strata = [...names].map((s) => {
         const a = g.cs.filter((c) => stratum(c) === s);
@@ -182,7 +224,19 @@ export function groupRates(cells: Cell[], key: (c: Cell) => string, num: Measure
         return { stratum: s, a: { k: sum(a, num), n: sum(a, den) }, b: { k: sum(b, num), n: sum(b, den) } };
       });
     }
-    return { group: g.group, rate, versusRest: diff, warnings: other.denominator ? comparisonWarnings(rate, other, diff, strata) : ['below_minimum_support'] };
+    return { group: g.group, rate, versusRest: { ...diff, adjustedPValue: diff.adjustedPValue ?? null }, warnings: other.denominator ? comparisonWarnings(rate, other, diff, strata) : ['below_minimum_support'] };
+  });
+}
+
+/** Shares of each topic in two windows, tested together: with many topics, some differ by chance (R314). */
+function trendFamily(counts: Array<[number, number]>, totalNow: number, totalBefore: number, minSupport: number) {
+  const shares = counts.map(([count, prevCount]) => ({ count, prevCount, share: wilson(count, totalNow, minSupport), prevShare: wilson(prevCount, totalBefore, minSupport) }));
+  const changes = holmSignificant(shares.map((s) => compareRates(s.share, s.prevShare)));
+  return shares.map((s, i) => {
+    const change = { ...changes[i]!, adjustedPValue: changes[i]!.adjustedPValue ?? null };
+    const enough = s.share.sufficient && s.prevShare.sufficient && s.count + s.prevCount >= minSupport;
+    const trend: TopicTrendDto['trend'] = !enough ? 'insufficient_data' : change.significant ? (change.difference! > 0 ? 'rising' : 'falling') : 'stable';
+    return { ...s, change, trend };
   });
 }
 
@@ -191,20 +245,18 @@ export function topicTrends(current: Cell[], previous: Cell[], minSupport: numbe
   const analysedBefore = sum(previous, 'analysed');
   const now = groupBy(current.filter((c) => c.topic !== NOT_ANALYSED), (c) => c.topic);
   const before = groupBy(previous.filter((c) => c.topic !== NOT_ANALYSED), (c) => c.topic);
-  const keys = new Set([...now.keys(), ...before.keys()]);
-  return [...keys]
-    .map((key): TopicTrendDto => {
+  const keys = [...new Set([...now.keys(), ...before.keys()])];
+  const all = trendFamily(keys.map((k) => [sum(now.get(k) ?? [], 'analysed'), sum(before.get(k) ?? [], 'analysed')]), analysedNow, analysedBefore, minSupport);
+  // The same question asked of verified topics only, with verified topics as the denominator, so a
+  // change in how much was verified does not look like a change in what customers called about.
+  const verified = trendFamily(keys.map((k) => [sum(now.get(k) ?? [], 'topicVerified'), sum(before.get(k) ?? [], 'topicVerified')]), sum(current, 'topicVerified'), sum(previous, 'topicVerified'), minSupport);
+  return keys
+    .map((key, i): TopicTrendDto => {
       const cs = now.get(key) ?? [];
       const ps = before.get(key) ?? [];
-      const count = sum(cs, 'analysed');
-      const prevCount = sum(ps, 'analysed');
-      const share = wilson(count, analysedNow, minSupport);
-      const prevShare = wilson(prevCount, analysedBefore, minSupport);
-      const change = compareRates(share, prevShare);
-      const enough = share.sufficient && prevShare.sufficient && count + prevCount >= minSupport;
-      const trend = !enough ? 'insufficient_data' : change.significant ? (change.difference! > 0 ? 'rising' : 'falling') : 'stable';
+      const { count, prevCount, share, prevShare, change, trend } = all[i]!;
       const label = cs.find((c) => c.label)?.label ?? ps.find((c) => c.label)?.label ?? key;
-      return { key, label, topicId: null, current: { count, verified: sum(cs, 'topicVerified'), share }, previous: { count: prevCount, share: prevShare }, change, trend, basis: 'all_extractions' };
+      return { key, label, topicId: null, current: { count, verified: sum(cs, 'topicVerified'), share }, previous: { count: prevCount, share: prevShare }, change, trend, verifiedTrend: verified[i]!.trend, basis: 'all_extractions' };
     })
     .sort((a, b) => b.current.count - a.current.count || a.key.localeCompare(b.key));
 }
@@ -264,6 +316,7 @@ export async function intelligenceOverview(prisma: PrismaClient, organizationId:
       unverifiedClaims: sum(current, 'sentimentUnverified'),
     },
     resolution: {
+      definition: RATE_DEFINITIONS.resolution_rate,
       overall: rate(sum(current, 'resolved'), sum(current, 'resolutionClaims')),
       byProduct: groupRates(analysed, (c) => c.product, 'resolved', 'resolutionClaims', ms, (c) => c.region),
       byRegion: groupRates(analysed, (c) => c.region, 'resolved', 'resolutionClaims', ms, (c) => c.product),

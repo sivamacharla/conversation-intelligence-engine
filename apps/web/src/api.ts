@@ -2,6 +2,7 @@ import {
   ActionDetailDto,
   ActionProposalDto,
   AskResponseDto,
+  AudioJobDto,
   ChatThreadDetailDto,
   ChatThreadDto,
   FeedbackDto,
@@ -18,10 +19,12 @@ import {
   DemoUserDto,
   ExtractionDto,
   IngestionBatchDto,
+  IngestionJobDto,
   IngestionLimitsDto,
   IngestionRejectionDto,
   MeDto,
   pageSchema,
+  Role,
   TaxonomyDetailDto,
   TaxonomyDto,
   TopicConversationDto,
@@ -126,6 +129,9 @@ export function qs(params: Record<string, string | number | undefined | null>): 
 }
 
 const Items = <T,>(schema: z.ZodType<T>) => z.object({ items: z.array(schema) });
+const AudioJobs = z.object({ items: z.array(AudioJobDto), maxBytes: z.number(), extensions: z.array(z.string()) });
+const IngestionJobStarted = z.object({ job: IngestionJobDto, replayed: z.boolean() });
+const AudioJobStarted = z.object({ job: AudioJobDto, duplicate: z.boolean() });
 const Decision = z.object({ action: ActionDetailDto, replayed: z.boolean() });
 const MetricRow = z.object({ route: z.string(), count: z.number(), errors: z.number(), byStatus: z.record(z.string(), z.number()), p50: z.number(), p95: z.number(), p99: z.number(), sample: z.number() });
 export const OpsMetricsDto = z.object({
@@ -136,6 +142,17 @@ export const OpsMetricsDto = z.object({
   queue: z.object({ outboxPending: z.number(), outboxOldestAgeMs: z.number().nullable(), tasksQueued: z.number(), tasksRunning: z.number(), ingestionJobsQueued: z.number(), ingestionJobsRunning: z.number(), actionsApproved: z.number(), actionsExecuting: z.number() }),
 });
 export type OpsMetricsDto = z.infer<typeof OpsMetricsDto>;
+const Member = z.object({ userId: z.string(), email: z.string(), displayName: z.string(), role: Role });
+const Invitation = z.object({ id: z.string(), email: z.string(), displayName: z.string(), role: Role, expiresAt: z.string() });
+const MembersResponse = z.object({ members: z.array(Member), invitations: z.array(Invitation) });
+const AuditRow = z.object({ id: z.string(), actorType: z.string(), actorId: z.string().nullable(), action: z.string(), entityType: z.string(), entityId: z.string().nullable(), createdAt: z.string() });
+const Period = z.object({ start: z.string(), requests: z.number(), tokens: z.number(), costUsd: z.number() });
+export const UsageDto = z.object({ limits: z.object({ dailyCostUsd: z.number(), monthlyCostUsd: z.number() }).nullable(), day: Period, month: Period, held: z.object({ calls: z.number(), costUsd: z.number() }) });
+export type UsageDto = z.infer<typeof UsageDto>;
+/** Signing in either works, or asks which organization when the account belongs to several. */
+const LoginResponse = z.union([MeResponse, z.object({ organizations: z.array(z.object({ slug: z.string(), name: z.string() })) })]);
+const RetentionDto = z.object({ days: z.number().nullable() });
+const id = encodeURIComponent;
 export interface OverviewFilters {
   from: string;
   to: string;
@@ -148,6 +165,25 @@ export type DecisionKind = 'approve' | 'reject' | 'cancel' | 'retry';
 export const api = {
   demoUsers: () => request('GET', '/v1/auth/demo-users', DemoUsersResponse),
   login: (email: string) => request('POST', '/v1/auth/demo-login', MeResponse, { email }),
+  authMode: () => request('GET', '/v1/auth/mode', z.object({ mode: z.enum(['demo', 'password']) })),
+  passwordLogin: (email: string, password: string, organizationSlug?: string) => request('POST', '/v1/auth/login', LoginResponse, { email, password, ...(organizationSlug ? { organizationSlug } : {}) }),
+  acceptInvitation: (token: string, password: string) => request('POST', '/v1/auth/accept-invitation', MeResponse, { token, password }),
+  changePassword: (currentPassword: string, newPassword: string) => request<void>('POST', '/v1/auth/password', null, { currentPassword, newPassword }),
+  members: () => request('GET', '/v1/members', MembersResponse),
+  invite: (body: { email: string; displayName: string; role: Role }) => request('POST', '/v1/members/invitations', z.object({ id: z.string(), token: z.string(), expiresAt: z.string() }), body),
+  setRole: (userId: string, role: Role) => request('POST', `/v1/members/${id(userId)}/role`, MembersResponse, { role }),
+  removeMember: (userId: string) => request('POST', `/v1/members/${id(userId)}/remove`, MembersResponse, {}),
+  audit: (cursor?: string) => request('GET', `/v1/audit${qs({ limit: 25, cursor })}`, pageSchema(AuditRow)),
+  retention: () => request('GET', '/v1/organization/retention', RetentionDto),
+  setRetention: (days: number | null) => request('POST', '/v1/organization/retention', RetentionDto, { days }),
+  deleteOrganization: (confirm: string) => request<void>('POST', '/v1/organization/delete', null, { confirm }),
+  deleteConversation: (conversationId: string) => request<void>('POST', `/v1/conversations/${id(conversationId)}/delete`, null, {}),
+  usage: () => request('GET', '/v1/usage', UsageDto),
+  setLimits: (limits: { dailyCostUsd: number; monthlyCostUsd: number }) => request('POST', '/v1/usage/limits', UsageDto, limits),
+  ingestionJobs: () => request('GET', '/v1/ingestion/jobs', Items(IngestionJobDto)),
+  cancelIngestionJob: (jobId: string) => request('POST', `/v1/ingestion/jobs/${id(jobId)}/cancel`, IngestionJobDto, {}),
+  audioJobs: () => request('GET', '/v1/audio/jobs', AudioJobs),
+  cancelAudioJob: (jobId: string) => request('POST', `/v1/audio/jobs/${id(jobId)}/cancel`, AudioJobDto, {}),
   logout: () => request<void>('POST', '/v1/auth/logout', null),
   me: () => request('GET', '/v1/me', MeDto),
   limits: () => request('GET', '/v1/ingestion/limits', IngestionLimitsDto),
@@ -171,7 +207,8 @@ export const api = {
   extraction: (conversationId: string) => request('GET', `/v1/analysis/conversations/${encodeURIComponent(conversationId)}/extraction`, ExtractionDto),
   overview: (f: OverviewFilters) => request('GET', `/v1/intelligence/overview${qs({ ...f })}`, IntelligenceOverviewDto),
   threads: () => request('GET', '/v1/chat/threads', Items(ChatThreadDto)),
-  thread: (id: string) => request('GET', `/v1/chat/threads/${encodeURIComponent(id)}`, ChatThreadDetailDto),
+  /** The newest messages, or with `before` the page of messages older than that cursor. */
+  thread: (id: string, before?: string) => request('GET', `/v1/chat/threads/${encodeURIComponent(id)}${qs({ before })}`, ChatThreadDetailDto),
   createThread: (title?: string) => request('POST', '/v1/chat/threads', ChatThreadDto, title ? { title } : {}),
   ask: (threadId: string, question: string) => request('POST', `/v1/chat/threads/${encodeURIComponent(threadId)}/messages`, AskResponseDto, { question }),
   insights: () => request('GET', '/v1/insights', Items(InsightDto)),
@@ -195,19 +232,24 @@ export interface ConversationFilters {
   q?: string;
 }
 
-export interface UploadHandle {
-  promise: Promise<{ status: number; body: UploadResultDto }>;
+export interface UploadHandle<T = UploadResultDto> {
+  promise: Promise<{ status: number; body: T }>;
   abort: () => void;
 }
 
+export const uploadFile = (file: File, idempotencyKey: string, onProgress: (fraction: number) => void) => upload('/v1/ingestion/batches', UploadResultDto, file, onProgress, { idempotencyKey });
+/** Stores the file and returns at once with a job the workers process. */
+export const uploadInBackground = (file: File, idempotencyKey: string, onProgress: (fraction: number) => void) => upload('/v1/ingestion/jobs', IngestionJobStarted, file, onProgress, { idempotencyKey });
+export const uploadAudio = (file: File, fields: Record<string, string>, onProgress: (fraction: number) => void) => upload('/v1/audio/jobs', AudioJobStarted, file, onProgress, { fields });
+
 /** XHR rather than fetch, because fetch cannot report upload progress. */
-export function uploadFile(file: File, idempotencyKey: string, onProgress: (fraction: number) => void): UploadHandle {
+function upload<T>(path: string, schema: z.ZodType<T>, file: File, onProgress: (fraction: number) => void, options: { idempotencyKey?: string; fields?: Record<string, string> }): UploadHandle<T> {
   const xhr = new XMLHttpRequest();
-  const promise = new Promise<{ status: number; body: UploadResultDto }>((resolve, reject) => {
-    xhr.open('POST', '/v1/ingestion/batches');
+  const promise = new Promise<{ status: number; body: T }>((resolve, reject) => {
+    xhr.open('POST', path);
     xhr.withCredentials = true;
     xhr.setRequestHeader('x-cie-client', 'web');
-    xhr.setRequestHeader('idempotency-key', idempotencyKey);
+    if (options.idempotencyKey) xhr.setRequestHeader('idempotency-key', options.idempotencyKey);
     xhr.setRequestHeader('accept', 'application/json');
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded / e.total);
@@ -222,7 +264,7 @@ export function uploadFile(file: File, idempotencyKey: string, onProgress: (frac
         // handled below
       }
       if (xhr.status >= 200 && xhr.status < 300) {
-        const parsed = UploadResultDto.safeParse(body);
+        const parsed = schema.safeParse(body);
         if (parsed.success) return resolve({ status: xhr.status, body: parsed.data });
         return reject(new ApiError(xhr.status, 'invalid_response', INVALID_RESPONSE, xhr.getResponseHeader('x-request-id')));
       }
@@ -238,6 +280,8 @@ export function uploadFile(file: File, idempotencyKey: string, onProgress: (frac
       );
     };
     const form = new FormData();
+    // Fields first: the server reads the form in order and needs them before the file ends.
+    for (const [k, v] of Object.entries(options.fields ?? {})) if (v) form.append(k, v);
     form.append('file', file, file.name);
     xhr.send(form);
   });

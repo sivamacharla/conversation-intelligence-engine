@@ -36,17 +36,31 @@ export async function createSession(
  * Resolves a bearer or cookie token to a session. The role is read from the current membership on
  * every call, so removing a membership revokes access immediately.
  */
-export async function resolveSession(prisma: PrismaClient, token: string): Promise<SessionContext | null> {
+export interface SessionPolicy {
+  /** Sessions of demo users are accepted only while demo login is on, however they were created. */
+  allowDemo: boolean;
+  /** A session unused for this long has ended, even before its absolute expiry. */
+  idleMs: number;
+}
+const DEFAULT_POLICY: SessionPolicy = { allowDemo: true, idleMs: Number.POSITIVE_INFINITY };
+const TOUCH_EVERY_MS = 60_000;
+
+export async function resolveSession(prisma: PrismaClient, token: string, policy: SessionPolicy = DEFAULT_POLICY): Promise<SessionContext | null> {
   if (!TOKEN_SHAPE.test(token)) return null;
   const session = await prisma.session.findUnique({
     where: { tokenHash: hashToken(token) },
     include: { user: true, organization: true },
   });
   if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) return null;
+  if (session.user.isDemo && !policy.allowDemo) return null;
+  const idle = Date.now() - session.lastSeenAt.getTime();
+  if (idle > policy.idleMs) return null;
   const membership = await prisma.membership.findUnique({
     where: { organizationId_userId: { organizationId: session.organizationId, userId: session.userId } },
   });
   if (!membership) return null;
+  // Written at most once a minute per session, so reads stay reads.
+  if (idle > TOUCH_EVERY_MS) await prisma.session.updateMany({ where: { id: session.id, lastSeenAt: session.lastSeenAt }, data: { lastSeenAt: new Date() } });
   return {
     sessionId: session.id,
     userId: session.userId,

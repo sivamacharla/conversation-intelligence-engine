@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { createPrismaClient, seedDemoTenants } from '@cie/db';
-import { API_ORIGIN, API_PORT, WEB_ORIGIN, WEB_PORT } from './stack';
+import { API_ORIGIN, API_PORT, PASSWORD_API_ORIGIN, PASSWORD_API_PORT, PASSWORD_WEB_ORIGIN, PASSWORD_WEB_PORT, WEB_ORIGIN, WEB_PORT } from './stack';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -30,7 +30,7 @@ async function waitForOk(url: string, timeoutMs = 60_000): Promise<void> {
 
 /**
  * Creates a throwaway database (migrated with `prisma migrate deploy`, seeded with the demo tenants),
- * then starts the API and the web dev server against it. Teardown stops both and drops only the
+ * then starts the API and the web dev server against it, twice: with demo and with password sign-in. Teardown stops both and drops only the
  * database created here.
  */
 export default async function globalSetup() {
@@ -53,7 +53,7 @@ export default async function globalSetup() {
   await seedDemoTenants(runClient);
   await runClient.$disconnect();
 
-  const children: ChildProcess[] = [
+  const startApi = (port: number, webOrigin: string, demo: boolean) =>
     spawn(process.execPath, ['--import', 'tsx', 'src/server.ts'], {
       cwd: `${root}apps/api`,
       env: {
@@ -61,21 +61,27 @@ export default async function globalSetup() {
         NODE_ENV: 'test',
         DATABASE_URL: runUrl.toString(),
         API_HOST: '127.0.0.1',
-        API_PORT: String(API_PORT),
-        WEB_ORIGINS: WEB_ORIGIN,
-        DEMO_LOGIN_ENABLED: 'true',
+        API_PORT: String(port),
+        WEB_ORIGINS: webOrigin,
+        DEMO_LOGIN_ENABLED: String(demo),
         LOG_LEVEL: 'warn',
         RATE_LIMIT_MAX: '10000',
         RATE_LIMIT_UPLOADS_PER_MIN: '10000',
         RATE_LIMIT_LOGINS_PER_MIN: '10000',
       },
       stdio: 'ignore',
-    }),
-    spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(WEB_PORT), '--strictPort'], {
+    });
+  const startWeb = (port: number, apiOrigin: string) =>
+    spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
       cwd: `${root}apps/web`,
-      env: { ...process.env, CIE_API_ORIGIN: API_ORIGIN },
+      env: { ...process.env, CIE_API_ORIGIN: apiOrigin },
       stdio: 'ignore',
-    }),
+    });
+  const children: ChildProcess[] = [
+    startApi(API_PORT, WEB_ORIGIN, true),
+    startWeb(WEB_PORT, API_ORIGIN),
+    startApi(PASSWORD_API_PORT, PASSWORD_WEB_ORIGIN, false),
+    startWeb(PASSWORD_WEB_PORT, PASSWORD_API_ORIGIN),
   ];
 
   const teardown = async () => {
@@ -96,6 +102,8 @@ export default async function globalSetup() {
   try {
     await waitForOk(`${API_ORIGIN}/health/ready`);
     await waitForOk(`${WEB_ORIGIN}/`);
+    await waitForOk(`${PASSWORD_API_ORIGIN}/health/ready`);
+    await waitForOk(`${PASSWORD_WEB_ORIGIN}/`);
   } catch (error) {
     await teardown();
     throw error;

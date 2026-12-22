@@ -11,10 +11,13 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "eval": "tsx src/eval/cli.ts",
-    "eval:gold": "tsx src/eval/gold-cli.ts"
+    "eval:gold": "tsx src/eval/gold-cli.ts",
+    "eval:models": "tsx src/eval/compare-cli.ts",
+    "eval:report": "tsx src/eval/report-cli.ts"
   },
   "dependencies": {
     "@cie/agents": "workspace:*",
+    "@cie/contracts": "workspace:*",
     "@cie/ingestion": "workspace:*",
     "@cie/providers": "workspace:*",
     "luxon": "3.7.2",

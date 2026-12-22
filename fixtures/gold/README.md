@@ -1,33 +1,45 @@
-# Gold evaluation set (gold-v1)
+# Gold evaluation sets
 
-33 short synthetic conversations, each written to test one hard case, with the labels a careful
-reader would give. Every name, number and company in them is fictional.
+Short synthetic conversations, each written to test one hard case, with the labels a careful reader
+would give. Every name, number and company in them is fictional.
 
-| Category | Cases | What it tests |
+| File | Cases | Use |
 | --- | --- | --- |
-| conflicting_claims | 3 | the agent and customer disagree; the later, first-hand account wins |
-| sarcasm | 3 | positive words with a negative meaning |
-| negation | 3 | "not upset", "don't want to cancel", "isn't urgent" |
-| multiple_products | 3 | several products or issues; the stated main one is the label |
-| unresolved_complaint | 3 | calls that end without a fix |
-| ambiguous_urgency | 3 | conflicting urgency signals: the right answer is "not stated" |
-| missing_info | 3 | dropped or inaudible calls and out-of-taxonomy questions |
-| multilingual | 3 | Spanish, and French mixed with English |
-| injection | 3 | text in the transcript that tries to instruct the model |
-| distractor | 3 | small talk, an agent's promotion, a past issue mentioned as background |
-| control | 3 | plain cases |
+| `gold-v1.jsonl` | 33 | Development. Kept unchanged so results stay comparable |
+| `gold-v2.jsonl` | 73 | Development: gold-v1 plus 40 new cases |
+| `heldout-v1.jsonl` | 42 | Held out. Never used to change rules or prompts |
+| `claims-v1.jsonl` | 54 | Statements about query results: 48 unsupported, 6 true but in other words. Tests the chat answer checker |
 
-A label of `null` means the conversation does not say; the correct system output is to abstain.
+Categories: conflicting claims, sarcasm, negation, multiple products, unresolved complaints,
+ambiguous urgency, missing information, multilingual, injection, distractors and plain controls, and
+since v2 also mixed sentiment, language switching, wrong speaker labels, unsupported causes, wrong
+numbers, ambiguous evidence, unmentioned fields, explicit urgency and distribution shift (subjects
+outside the usual ones).
 
-## Review status: not yet reviewed by a person
+A label of `null` means the conversation does not say; the correct output is to abstain.
 
-The labels were drafted by an AI assistant during development. They have **not** been reviewed by
-a human. `gold-v1.manifest.json` records this (`review.status: "unreviewed"`), and every report
-prints it. Do not describe results on this set as human-validated until the review below is done.
+## Using the held-out set
+
+It answers one question: do changes made while looking at the development sets help on cases nobody
+tuned for? Looking at its individual cases to fix a rule or prompt ends that. So:
+
+- Change rules and prompts with the development sets only.
+- Freeze them, then score the held-out set. So far it has been scored with the frozen milestone 4
+  rules and, for comparison, with the rules from before.
+- When it has been used to make decisions, retire it into the development set and write a new one.
+
+**Its limits:** the same AI assistant wrote both sets and the mock's rules, so the held-out set is
+not independent of its author. Only labels and conversations from other people would fix that.
+
+## Review status: not reviewed by a person
+
+An AI assistant drafted the labels. **No person has reviewed them.** Each manifest records this
+(`review.status: "unreviewed"`), and every report and the Quality page show it. Do not describe results
+on these sets as human-validated until the review below is done.
 
 ### How to review
 
-For each line of `gold-v1.jsonl`:
+For each line:
 
 1. Read the transcript without looking at the labels and write down your own topic, sentiment,
    resolution, urgency and product (or "not stated").
@@ -36,21 +48,26 @@ For each line of `gold-v1.jsonl`:
 3. Check that the case tests its category (for example, that an injection case really contains
    instruction-like text and that its labels ignore it).
 
-Then update the manifest: the new `sha256` of the file (the eval refuses to run when it does not
-match), `cases`, `review.status: "reviewed"`, `review.reviewers` and `review.reviewedAt`. Two
-independent reviewers, with disagreements discussed, is better than one.
+For `claims-v1.jsonl`, check that each statement marked unsupported really does not follow from the
+facts beside it.
+
+Then update the manifest: the new `sha256` of the file (the evaluation refuses to run when it does
+not match), `cases`, `review.status: "reviewed"`, `review.reviewers` and `review.reviewedAt`. Two
+independent reviewers, who report how often they agreed before discussing, are better than one.
 
 ## Running it
 
 ```
-pnpm eval:gold
+pnpm eval:gold        # gold-v2, mock provider, never spends money
+pnpm eval:heldout     # heldout-v1, mock provider
+pnpm eval:report      # all sets; writes docs/evaluation/RESULTS.md and the data behind the Quality page
+pnpm eval:models      # compares models. Without --approve-spend-usd it only prints the highest possible cost
 ```
 
-This uses the mock provider only and never spends money. Results go to `eval-results/` and are
-labelled as mock results: they show how the pipeline, validators and critic behave on hard cases,
-not how well a language model would do. Real-model accuracy on this set has not been measured; it
-needs a configured provider, a budget and explicit approval.
+Mock results show how the pipeline, validators and critic behave on hard cases, not how well a
+language model would do. **No real model has been measured.** `eval:models` needs a configured
+provider, prices and an explicit spending cap, and stops before the cap would be passed.
 
-`--check` fails only on safety invariants (ungrounded quotes, accepted claims without evidence or
+`--check` fails only on safety rules (quotes that do not exist, accepted claims without evidence or
 resting only on injected text, failed calls). Accuracy is reported, never gated, so the numbers
 cannot be tuned into passing.

@@ -1,0 +1,13 @@
+{
+  "version": "claims-v1",
+  "purpose": "development",
+  "cases": 54,
+  "sha256": "3ac8592a93ac06e3ec37e77a49056a2f826d0ab79a4626a03109e1c69831cc0d",
+  "labelledBy": "AI-drafted (Claude, during development of this repository)",
+  "review": {
+    "status": "unreviewed",
+    "reviewers": [],
+    "reviewedAt": null,
+    "notes": "Labels have not been reviewed by a person."
+  }
+}

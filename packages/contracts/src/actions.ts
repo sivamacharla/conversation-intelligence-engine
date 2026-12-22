@@ -65,7 +65,7 @@ export const InsightDto = z.object({
   description: z.string(),
   /** confirmed: significant with enough support; hypothesis: worth a look, not established. */
   status: z.enum(['confirmed', 'hypothesis']),
-  basis: z.object({ from: Instant, to: Instant, minSupport: Count, rate: RateDto.optional(), change: DifferenceDto.optional(), group: z.string().optional(), topic: z.string().optional() }),
+  basis: z.object({ from: Instant, to: Instant, minSupport: Count, rate: RateDto.optional(), change: DifferenceDto.optional(), group: z.string().optional(), topic: z.string().optional(), product: z.string().optional(), region: z.string().optional() }),
   evidence: z.array(z.object({ conversationId: z.string(), externalId: z.string(), segmentId: z.string(), quote: z.string() })),
   createdAt: Instant,
 });

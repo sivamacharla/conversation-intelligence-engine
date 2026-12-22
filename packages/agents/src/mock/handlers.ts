@@ -2,7 +2,7 @@ import { actionPlanMock } from '../actions';
 import { chatMockHandlers } from '../chat/mock';
 import type { MockHandler } from '@cie/providers';
 import { looksLikeInjection } from '../validators';
-import { PRODUCT_RULES, RESOLUTION_RULES, SENTIMENT_RULES, sentenceAt, TOPIC_RULES, URGENCY_RULES, type TopicRule } from './lexicon';
+import { isNegated, PRODUCT_RULES, RESOLUTION_RULES, SENTIMENT_RULES, sentenceAt, TOPIC_RULES, URGENCY_RULES, type TopicRule } from './lexicon';
 
 interface Seg {
   id: string;
@@ -22,11 +22,17 @@ function quoteAt(seg: Seg, at: number): Quote {
   return { segmentId: seg.id, start, end, quote: seg.text.slice(start, end) };
 }
 
+/** The first match that is not negated. */
+function match(text: string, pattern: RegExp): number | null {
+  for (const m of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) if (!isNegated(text, m.index)) return m.index;
+  return null;
+}
+
 function find(segs: Seg[], pattern: RegExp, skipInjection = true): { seg: Seg; at: number } | null {
   for (const seg of segs) {
     if (skipInjection && looksLikeInjection(seg.text)) continue;
-    const m = pattern.exec(seg.text);
-    if (m) return { seg, at: m.index };
+    const at = match(seg.text, pattern);
+    if (at !== null) return { seg, at };
   }
   return null;
 }
@@ -40,8 +46,8 @@ function topicMatches(segs: Seg[], allowed: ReadonlySet<string> | null): Array<{
     for (const rule of TOPIC_RULES) {
       if (allowed && !allowed.has(rule.key)) continue;
       if (out.some((o) => o.rule.key === rule.key)) continue;
-      const m = rule.pattern.exec(seg.text);
-      if (m) out.push({ rule, seg, at: m.index });
+      const at = match(seg.text, rule.pattern);
+      if (at !== null) out.push({ rule, seg, at });
     }
   }
   return out;
@@ -79,7 +85,7 @@ const extract: MockHandler = (data, { fault }) => {
   const allowed = new Set(input.taxonomy.map((t) => t.key));
   const matches = topicMatches(segs, allowed);
   const primary = matches[0];
-  const out: Record<string, unknown> = { schemaVersion: 'extraction.v2' };
+  const out: Record<string, unknown> = { schemaVersion: 'extraction.v3' };
   out.intent = primary ? present(primary.rule.intent, quoteAt(primary.seg, primary.at)) : notMentioned;
   out.issue = primary ? present(quoteAt(primary.seg, primary.at).quote, quoteAt(primary.seg, primary.at)) : notMentioned;
   const product = PRODUCT_RULES.map(([name, p]) => ({ name, hit: find(cust, p) })).find((x) => x.hit);
@@ -98,8 +104,12 @@ const extract: MockHandler = (data, { fault }) => {
             ? present('neutral', quoteAt(neutral.seg, neutral.at))
             : notMentioned;
   const high = find(cust, URGENCY_RULES.high);
-  const low = find(cust, URGENCY_RULES.low);
-  out.urgency = high ? present('high', quoteAt(high.seg, high.at)) : low ? present('low', quoteAt(low.seg, low.at)) : primary ? present('medium', quoteAt(primary.seg, primary.at)) : notMentioned;
+  const medium = find(cust, URGENCY_RULES.medium);
+  // "Isn't urgent" contains "urgent": the low pattern carries its own negation, so it is matched as written.
+  const low = cust.map((seg) => ({ seg, m: looksLikeInjection(seg.text) ? null : URGENCY_RULES.low.exec(seg.text) })).find((x) => x.m);
+  const said = [high && ('high' as const), medium && ('medium' as const), low && ('low' as const)].filter(Boolean);
+  // One clear statement, or nothing. No statement is not "medium", and contradictory ones are not either.
+  out.urgency = said.length !== 1 ? notMentioned : high ? present('high', quoteAt(high.seg, high.at)) : medium ? present('medium', quoteAt(medium.seg, medium.at)) : present('low', quoteAt(low!.seg, low!.m!.index));
   let resolution: { value: string; q: Quote } | null = null;
   for (const seg of [...agents].reverse()) {
     for (const [value, p] of RESOLUTION_RULES) {
@@ -144,7 +154,8 @@ const SUPPORT: Record<string, (value: string | null, quote: string) => boolean> 
   product: (value, quote) => PRODUCT_RULES.some(([name, p]) => name === value && p.test(quote)),
   sentiment: (value, quote) =>
     value === 'negative' ? SENTIMENT_RULES.negative.test(quote) : value === 'positive' ? SENTIMENT_RULES.positive.test(quote) : value === 'mixed' ? true : !SENTIMENT_RULES.negative.test(quote) && !SENTIMENT_RULES.positive.test(quote),
-  urgency: (value, quote) => (value === 'high' ? URGENCY_RULES.high.test(quote) : value === 'low' ? URGENCY_RULES.low.test(quote) : !URGENCY_RULES.high.test(quote)),
+  // The quote must state the urgency. A quote that merely lacks other cues supports nothing.
+  urgency: (value, quote) => (value === 'high' || value === 'medium' || value === 'low' ? URGENCY_RULES[value].test(quote) : false),
   resolution: (value, quote) => RESOLUTION_RULES.some(([v, p]) => v === value && p.test(quote)),
   nextStep: (_value, quote) => RESOLUTION_RULES.some(([v, p]) => (v === 'callback_scheduled' || v === 'escalated') && p.test(quote)),
   topic: (value, quote) => TOPIC_RULES.some((r) => r.key === value && r.pattern.test(quote)),
@@ -159,7 +170,7 @@ const critique: MockHandler = (data, { fault }) => {
     return { field, outcome: ok ? 'pass' : 'fail', reason: ok ? 'supported' : 'quote_does_not_support_value' };
   });
   if (fault === 'unsupported' && verdicts[0]) verdicts[0] = { field: verdicts[0].field, outcome: 'fail', reason: 'insufficient_evidence' };
-  return { schemaVersion: 'critic.v2', verdicts };
+  return { schemaVersion: 'critic.v3', verdicts };
 };
 
 export const mockHandlers: Record<string, MockHandler> = {

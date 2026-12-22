@@ -1,0 +1,161 @@
+# The whole system on one machine, configured as production: HTTPS, password accounts, a restricted
+# database role, read-only containers, health checks and restarts. See docs/DEPLOYMENT.md.
+#   docker compose -f docker-compose.prod.yml --env-file production.env up -d --build --wait
+name: cie-prod
+
+x-app: &app
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [internal, egress]
+  logging:
+    options: { max-size: 10m, max-file: "5" }
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://cie_app:${APP_DB_PASSWORD:?set in production.env}@postgres:5432/cie?connection_limit=${DB_POOL_SIZE:-10}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set in production.env}@redis:6379
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+  INGEST_STORAGE_DIR: /data/uploads
+  # Paid services stay off unless chosen here and given a price; each organization also needs limits.
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  LLM_PRICES: ${LLM_PRICES:-}
+  LLM_ROUTES: ${LLM_ROUTES:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-}
+  BEDROCK_REGION: ${BEDROCK_REGION:-}
+  BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in production.env}
+      POSTGRES_DB: cie
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set in production.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/prod-init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    shm_size: 256m
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: during first start the server answers on its socket before the setup is finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cie -d cie"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set in production.env}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDISCLI_AUTH\" --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --save ''"]
+    volumes: [redisdata:/data]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: { context: ., dockerfile: infra/docker/Dockerfile, target: migrate }
+    image: cie-migrate:${CIE_VERSION:-local}
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DATABASE_URL: postgresql://cie:${POSTGRES_PASSWORD}@postgres:5432/cie
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    build: { context: ., dockerfile: infra/docker/Dockerfile, target: api }
+    image: cie-api:${CIE_VERSION:-local}
+    environment:
+      <<: *app-env
+      API_HOST: 0.0.0.0
+      API_PORT: "4010"
+      WEB_ORIGINS: ${WEB_ORIGIN:?set in production.env, for example https://cie.example.com}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      DEMO_LOGIN_ENABLED: "false"
+    volumes: [uploads:/data/uploads]
+    mem_limit: 768m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    <<: *app
+    build: { context: ., dockerfile: infra/docker/Dockerfile, target: worker }
+    image: cie-worker:${CIE_VERSION:-local}
+    environment:
+      <<: *app-env
+      WORKER_ROLES: analysis
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    volumes: [uploads:/data/uploads]
+    mem_limit: 1g
+    # Longer than SHUTDOWN_GRACE_MS, so running tasks can finish.
+    stop_grace_period: 45s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Only transcribes recordings. Start with: --profile audio
+  transcriber:
+    <<: *app
+    profiles: [audio]
+    image: cie-worker:${CIE_VERSION:-local}
+    environment:
+      <<: *app-env
+      WORKER_ROLES: audio
+      TRANSCRIPTION_PROVIDER: ${TRANSCRIPTION_PROVIDER:-mock}
+      TRANSCRIPTION_API_KEY: ${TRANSCRIPTION_API_KEY:-}
+      TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-}
+      TRANSCRIPTION_BASE_URL: ${TRANSCRIPTION_BASE_URL:-}
+      TRANSCRIPTION_PRICE_PER_MINUTE_USD: ${TRANSCRIPTION_PRICE_PER_MINUTE_USD:-}
+    volumes: [uploads:/data/uploads]
+    mem_limit: 1g
+    stop_grace_period: 45s
+    depends_on:
+      worker: { condition: service_healthy }
+
+  web:
+    <<: *app
+    build: { context: ., dockerfile: infra/docker/Dockerfile, target: web }
+    image: cie-web:${CIE_VERSION:-local}
+    tmpfs: ["/tmp", "/etc/nginx/conf.d:uid=101,gid=101", "/var/cache/nginx:uid=101,gid=101"]
+    ports: ["${WEB_BIND:-127.0.0.1:8443}:8443"]
+    volumes: ["${TLS_DIR:?set in production.env}:/etc/nginx/certs:ro"]
+    mem_limit: 128m
+    depends_on:
+      api: { condition: service_healthy }
+
+  otel-collector:
+    <<: *app
+    image: otel/opentelemetry-collector-contrib:0.139.0
+    command: ["--config=/etc/otel/collector.yaml"]
+    volumes: ["./infra/otel/collector.yaml:/etc/otel/collector.yaml:ro"]
+    mem_limit: 256m
+
+networks:
+  # No route out: the database and queue are reachable only from the services above.
+  internal: { internal: true }
+  egress: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:

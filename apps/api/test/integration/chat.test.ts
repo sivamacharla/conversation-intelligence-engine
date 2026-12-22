@@ -70,7 +70,7 @@ describe('chat answers', () => {
   it('numbers in answers come from exact SQL counts', async () => {
     const { message } = await ask(viewer, 'Which topics are most common?');
     const overview = message.toolResults.find((r) => r.tool === 'topic_overview')!;
-    const analysed = (overview.data as { analysed: number }).analysed;
+    const analysed = overview.scope!.analysed;
     const latest = await db().$queryRaw<Array<{ n: number }>>`SELECT count(DISTINCT conversation_id)::int AS n FROM extractions WHERE organization_id = ${tenants.harborview!.organizationId}::uuid`;
     expect(analysed).toBe(latest[0]!.n);
     expect(message.content).toContain(String(analysed));

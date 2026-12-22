@@ -43,9 +43,42 @@ export function chargeFor(usage: Usage | null | undefined, failure: ChargeableFa
   return normalizeUsage(null, worstCase);
 }
 
+const isPrice = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+
+/**
+ * The configured price of a model, or null. Only the table's own entries count, so a model named
+ * "constructor" or "__proto__" has no price unless one was configured, and every entry is checked
+ * when it is used: a price that is not a finite, non-negative number is no price (M311).
+ */
+export function priceOf(prices: PriceTable, model: string): { inputPerMTok: number; outputPerMTok: number } | null {
+  if (!Object.hasOwn(prices, model)) return null;
+  const price = prices[model] as { inputPerMTok?: unknown; outputPerMTok?: unknown } | null | undefined;
+  return price && isPrice(price.inputPerMTok) && isPrice(price.outputPerMTok) ? { inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok } : null;
+}
+
 export function costOf(prices: PriceTable, model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
-  const price = prices[model];
+  const price = priceOf(prices, model);
   return price ? (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000 : null;
+}
+
+/**
+ * The size of a reservation, checked before anything is held (M312). NaN, infinite and negative
+ * amounts are refused: every comparison with NaN is false, so they would pass any limit. Fractions
+ * round up.
+ */
+export function reservationSize(estimatedInput: number, maxOutput: number): { inputTokens: number; outputTokens: number } {
+  for (const n of [estimatedInput, maxOutput]) {
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) throw new ProviderError('budget_exceeded', { issues: ['the reservation is not a valid number of tokens'] });
+  }
+  return { inputTokens: Math.ceil(estimatedInput), outputTokens: Math.ceil(maxOutput) };
+}
+
+/** Limits must be finite and non-negative. A limit that is not a number would never be reached. */
+export function assertBudget(budget: Budget): void {
+  for (const [name, value] of Object.entries(budget)) {
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`budget limit ${name} must be a finite, non-negative number`);
+  }
 }
 
 /**
@@ -54,6 +87,8 @@ export function costOf(prices: PriceTable, model: string, usage: Pick<Usage, 'in
  */
 export interface BudgetHold {
   settle(model: string, usage: Usage | null, failure?: ChargeableFailure): Promise<void>;
+  /** Gives the reservation back uncharged, for a request that was never sent (M313). */
+  release(): Promise<void>;
 }
 
 /**
@@ -73,7 +108,9 @@ export class BudgetTracker implements BudgetGate {
   constructor(
     readonly budget: Budget,
     private readonly prices: PriceTable = {},
-  ) {}
+  ) {
+    assertBudget(budget);
+  }
 
   costOf(model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
     return costOf(this.prices, model, usage);
@@ -85,7 +122,8 @@ export class BudgetTracker implements BudgetGate {
    * with no price for the model refuses the call: the limit could not be enforced (fail closed).
    * The returned function releases the hold.
    */
-  reserve(model: string, estimatedInput: number, maxOutput: number): () => void {
+  reserve(model: string, requestedInput: number, requestedOutput: number): () => void {
+    const { inputTokens: estimatedInput, outputTokens: maxOutput } = reservationSize(requestedInput, requestedOutput);
     const b = this.budget;
     const cost = this.costOf(model, { inputTokens: estimatedInput, outputTokens: maxOutput });
     if (b.maxCostUsd !== undefined && cost === null) throw new ProviderError('budget_exceeded', { issues: ['no price configured for the model'] });
@@ -127,6 +165,13 @@ export class BudgetTracker implements BudgetGate {
         this.record(settledModel, chargeFor(usage, failure, { inputTokens: estimatedInput, outputTokens: maxOutput }));
         return Promise.resolve();
       },
+      release: () => {
+        if (!settled) {
+          settled = true;
+          release();
+        }
+        return Promise.resolve();
+      },
     });
   }
 
@@ -151,6 +196,12 @@ export function withBudget(provider: LlmProvider, gate: BudgetGate): LlmProvider
       if (request.signal?.aborted) throw new ProviderError('aborted', { provider: provider.name });
       const estimated = estimateTokens(request.messages.map((m) => m.content).join('\n'));
       const hold = await gate.hold(provider.model, estimated, request.maxOutputTokens);
+      // Reserving can take time (a database gate). A request cancelled meanwhile is never sent, so
+      // the provider cannot bill it and nothing is charged (M313).
+      if (request.signal?.aborted) {
+        await hold.release();
+        throw new ProviderError('aborted', { provider: provider.name });
+      }
       let result: GenerateResult<T>;
       try {
         result = await provider.generate(request);

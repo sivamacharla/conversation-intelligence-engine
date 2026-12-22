@@ -16,7 +16,8 @@
     "reredact": "tsx src/reredact-cli.ts",
     "seed:demo": "tsx src/seed-cli.ts --with-demo-data",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "auth:create-organization": "tsx src/admin-cli.ts"
   },
   "dependencies": {
     "@cie/agents": "workspace:*",
@@ -24,6 +25,7 @@
     "@cie/ingestion": "workspace:*",
     "@cie/observability": "workspace:*",
     "@cie/providers": "workspace:*",
+    "@cie/transcription": "workspace:*",
     "@prisma/client": "6.19.3",
     "zod": "4.6.7"
   },

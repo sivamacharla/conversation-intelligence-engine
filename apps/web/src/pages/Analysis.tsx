@@ -140,34 +140,36 @@ export function AnalysisPage() {
         {runs.isPending ? <Loading /> : runs.error ? <ErrorState error={runs.error} onRetry={() => void runs.refetch()} /> : rows.length === 0 ? (
           <Empty title="No runs yet." />
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Started</th>
-                <th scope="col">Status</th>
-                <th scope="col">Conversations</th>
-                <th scope="col">Provider</th>
-                <th scope="col">Requests</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <Link to={`/analysis/runs/${r.id}`}>{formatDateTime(r.createdAt)}</Link>
-                  </td>
-                  <td>
-                    <RunStatusBadge status={r.status} />
-                  </td>
-                  <td>{r.conversations}</td>
-                  <td>{r.provider}</td>
-                  <td>
-                    {r.budget.usedRequests} / {r.budget.maxRequests}
-                  </td>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Started</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Conversations</th>
+                  <th scope="col">Provider</th>
+                  <th scope="col">Requests</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id}>
+                    <td>
+                      <Link to={`/analysis/runs/${r.id}`}>{formatDateTime(r.createdAt)}</Link>
+                    </td>
+                    <td>
+                      <RunStatusBadge status={r.status} />
+                    </td>
+                    <td>{r.conversations}</td>
+                    <td>{r.provider}</td>
+                    <td>
+                      {r.budget.usedRequests} / {r.budget.maxRequests}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
         {runs.hasNextPage ? (
           <button type="button" className="button secondary" onClick={() => void runs.fetchNextPage()} disabled={runs.isFetchingNextPage}>

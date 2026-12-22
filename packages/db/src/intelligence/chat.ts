@@ -1,16 +1,19 @@
-import { ToolArgs, type ChatToolBackend, type EvidenceItem, type Fact, type ToolName, type ToolResult } from '@cie/agents';
-import { wilson } from '@cie/contracts';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { sanitizeFreeText, sliceGraphemes, ToolArgs, truncateSafely, type ChatToolBackend, type EvidenceItem, type ToolName, type ToolOutput } from '@cie/agents';
+import { AppError, wilson, type Fact, type FactMetric, type FactWindow, type RateEstimate, type ResultScope, type TopicTrendDto, type TrendFact } from '@cie/contracts';
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { decodeCursor, encodeCursor, TimeIdCursor } from '../cursor';
 import { escapeLike } from '../queries';
-import { groupRates, NOT_ANALYSED, readOnly, resolveTaxonomy, sum, topicTrends, windowCells, type Cell, type Measure } from './analytics';
+import { groupRates, latestExtractions, NOT_ANALYSED, queryLatest, readOnly, resolveTaxonomy, sum, topicTrends, windowCells, type Cell, type Measure } from './analytics';
 
-const METRIC: Record<string, { num: Measure; den: Measure; label: string }> = {
-  resolution_rate: { num: 'resolved', den: 'resolutionClaims', label: 'Resolution rate (verified outcomes)' },
-  unresolved_rate: { num: 'unresolved', den: 'resolutionClaims', label: 'Unresolved rate (verified outcomes)' },
-  complaint_rate: { num: 'complaints', den: 'complaintBasis', label: 'Complaint rate (verified sentiment or outcome)' },
-  negative_sentiment_rate: { num: 'negative', den: 'sentimentClaims', label: 'Negative sentiment rate (verified sentiment)' },
+/** Numerator and denominator of each rate, as RATE_DEFINITIONS describes them. The dashboard uses the same measures. */
+export const RATE_MEASURES: Record<Exclude<FactMetric, 'topic_share'>, { num: Measure; den: Measure }> = {
+  resolution_rate: { num: 'resolved', den: 'resolutionClaims' },
+  unresolved_rate: { num: 'notResolved', den: 'resolutionClaims' },
+  complaint_rate: { num: 'complaints', den: 'complaintBasis' },
+  negative_sentiment_rate: { num: 'negative', den: 'sentimentClaims' },
 };
-const pct = (r: number | null) => (r === null ? 'n/a' : `${Math.round(r * 100)}%`);
+const DAY = 86_400_000;
+const MAX_FACTS = 11;
 
 export interface ChatBackendOptions {
   minSupport?: number;
@@ -19,8 +22,8 @@ export interface ChatBackendOptions {
 
 /**
  * The chat tools, scoped to one organization: fixed, parameterised, read-only SQL with a statement
- * timeout and capped results. Summaries contain only numbers that are also listed as facts, so an
- * answer built from them always passes the number check.
+ * timeout and capped results. Numbers leave here only as facts that carry their metric, subject,
+ * period, numerator and denominator; the answer's sentences are written from those.
  */
 export function createChatToolBackend(prisma: PrismaClient, organizationId: string, options: ChatBackendOptions = {}): ChatToolBackend {
   const minSupport = options.minSupport ?? 10;
@@ -33,138 +36,133 @@ export function createChatToolBackend(prisma: PrismaClient, organizationId: stri
       if (!taxonomy || !span._min.startedAt || !span._max.startedAt) return null;
       return { taxonomyVersionId: await resolveTaxonomy(prisma, organizationId, taxonomy.id), from: span._min.startedAt, to: new Date(span._max.startedAt.getTime() + 1) };
     })());
-  const empty = (summary: string): Omit<ToolResult, 'id' | 'tool' | 'args'> => ({ data: {}, facts: [], evidence: [], insufficient: true, summary });
+  const nothing: ToolOutput = { scope: null, facts: [], trends: [], evidence: [], insufficient: true };
 
-  async function cells(tx: Prisma.TransactionClient, from: Date, to: Date): Promise<Cell[]> {
-    const s = (await scope())!;
-    return windowCells(tx, { organizationId, taxonomyVersionId: s.taxonomyVersionId, from, to });
-  }
+  const fact = (n: number, metric: FactMetric, subject: Fact['subject'], window: FactWindow, r: RateEstimate): Fact => ({ id: `f${n}`, kind: 'rate', metric, subject, window, numerator: r.numerator, denominator: r.denominator, value: r.rate, low: r.low, high: r.high, sufficient: r.sufficient });
 
   return {
-    async run(tool: ToolName, rawArgs: unknown) {
+    async run(tool: ToolName, rawArgs: unknown): Promise<ToolOutput> {
       const args = ToolArgs[tool].parse(rawArgs) as Record<string, unknown>;
       const s = await scope();
-      if (!s) return empty('There is no analysed data yet.');
-      return readOnly(prisma, timeoutMs, async (tx) => {
+      if (!s) return nothing;
+      return readOnly(prisma, timeoutMs, async (tx): Promise<ToolOutput> => {
+        const cells = (from: Date, to: Date): Promise<Cell[]> => windowCells(tx, { organizationId, taxonomyVersionId: s.taxonomyVersionId, from, to });
+        /** The last N days of data, or all of it. */
+        const period = (days: number | undefined) => (days ? new Date(Math.max(s.from.getTime(), s.to.getTime() - days * DAY)) : s.from);
+        const windowOf = (from: Date, to: Date): FactWindow => ({ from: from.toISOString(), to: to.toISOString() });
+        const scopeOf = (cs: Cell[], window: FactWindow): ResultScope => ({ window, uploaded: sum(cs, 'population'), analysed: sum(cs, 'analysed') });
+
         if (tool === 'topic_overview') {
-          const cs = (await cells(tx, s.from, s.to)).filter((c) => c.topic !== NOT_ANALYSED);
+          const from = period(args.days as number | undefined);
+          const cs = await cells(from, s.to);
+          const window = windowOf(from, s.to);
           const analysed = sum(cs, 'analysed');
-          const topics = topicTrends(cs, [], minSupport).slice(0, 10);
-          const facts: Fact[] = [{ value: analysed, kind: 'count' }, ...topics.flatMap((t): Fact[] => [{ value: t.current.count, kind: 'count' }, ...(t.current.share.rate === null ? [] : [{ value: t.current.share.rate, kind: 'rate' as const }])])];
-          const top = topics.filter((t) => t.key !== 'unclassified').slice(0, 5);
+          const topics = topicTrends(cs, [], minSupport).filter((t) => t.key !== 'unclassified' && t.current.count > 0);
           return {
-            data: { analysed, topics: topics.map((t) => ({ key: t.key, label: t.label, count: t.current.count, share: t.current.share })) },
-            facts,
+            scope: scopeOf(cs, window),
+            facts: topics.slice(0, MAX_FACTS).map((t, i) => fact(i + 1, 'topic_share', { dimension: 'topic', key: t.key, label: t.label }, window, t.current.share)),
+            trends: [],
             evidence: [],
-            insufficient: analysed < minSupport,
-            summary: `Of ${analysed} analysed conversations, the most common topics are ${top.map((t) => `${t.label} (${t.current.count}, ${pct(t.current.share.rate)})`).join(', ')}.`,
+            insufficient: analysed < minSupport || topics.length === 0,
           };
         }
         if (tool === 'rate_by_group') {
-          const m = METRIC[args.metric as string]!;
-          const cs = (await cells(tx, s.from, s.to)).filter((c) => c.topic !== NOT_ANALYSED);
-          const dim = args.dimension as 'product' | 'region' | 'topic';
-          const groups = groupRates(cs, (c) => c[dim], m.num, m.den, minSupport, dim === 'region' ? (c) => c.product : dim === 'product' ? (c) => c.region : undefined).slice(0, 10);
-          const overall = wilson(sum(cs, m.num), sum(cs, m.den), minSupport);
-          const facts: Fact[] = [
-            { value: minSupport, kind: 'count' },
-            { value: overall.numerator, kind: 'count' },
-            { value: overall.denominator, kind: 'count' },
-            ...(overall.rate === null ? [] : [{ value: overall.rate, kind: 'rate' as const }]),
-            ...groups.flatMap((g): Fact[] => [{ value: g.rate.numerator, kind: 'count' }, { value: g.rate.denominator, kind: 'count' }, ...(g.rate.rate === null ? [] : [{ value: g.rate.rate, kind: 'rate' as const }])]),
-          ];
-          const shown = groups.filter((g) => g.rate.sufficient);
+          const metric = args.metric as Exclude<FactMetric, 'topic_share'>;
+          const { num, den } = RATE_MEASURES[metric];
+          const dimension = args.dimension as 'product' | 'region' | 'topic';
+          const from = period(args.days as number | undefined);
+          const cs = await cells(from, s.to);
+          const window = windowOf(from, s.to);
+          const analysed = cs.filter((c) => c.topic !== NOT_ANALYSED);
+          const labels = new Map(analysed.map((c) => [c.topic, c.label ?? c.topic]));
+          const groups = groupRates(analysed, (c) => c[dimension], num, den, minSupport).slice(0, MAX_FACTS - 1);
+          const overall = wilson(sum(analysed, num), sum(analysed, den), minSupport);
           return {
-            data: { metric: args.metric, dimension: dim, minSupport, overall, groups },
-            facts,
+            scope: scopeOf(cs, window),
+            facts: [
+              fact(1, metric, { dimension: 'overall', key: 'all', label: 'All conversations' }, window, overall),
+              ...groups.map((g, i) => fact(i + 2, metric, { dimension, key: g.group, label: dimension === 'topic' ? (labels.get(g.group) ?? g.group) : g.group }, window, g.rate)),
+            ],
+            trends: [],
             evidence: [],
-            insufficient: shown.length === 0,
-            summary: `${m.label} by ${dim}: overall ${pct(overall.rate)} (${overall.numerator} of ${overall.denominator}). ${shown
-              .map((g) => `${g.group} ${pct(g.rate.rate)} (${g.rate.numerator} of ${g.rate.denominator})${g.versusRest.significant ? ', significantly different from the rest' : ''}`)
-              .join('; ')}. Groups with fewer than ${minSupport} conversations are not compared.`,
+            insufficient: !overall.sufficient,
           };
         }
         if (tool === 'compare_windows') {
           const days = args.days as number;
-          const end = s.to;
-          const mid = new Date(end.getTime() - days * 86_400_000);
-          const start = new Date(mid.getTime() - days * 86_400_000);
-          const now = (await cells(tx, mid, end)).filter((c) => c.topic !== NOT_ANALYSED);
-          const before = (await cells(tx, start, mid)).filter((c) => c.topic !== NOT_ANALYSED);
-          const trends = topicTrends(now, before, minSupport);
-          const rising = trends.filter((t) => t.trend === 'rising');
-          const facts: Fact[] = trends.flatMap((t): Fact[] => [
-            { value: t.current.count, kind: 'count' },
-            { value: t.previous.count, kind: 'count' },
-            ...(t.current.share.rate === null ? [] : [{ value: t.current.share.rate, kind: 'rate' as const }]),
-            ...(t.previous.share.rate === null ? [] : [{ value: t.previous.share.rate, kind: 'rate' as const }]),
-          ]);
-          facts.push({ value: days, kind: 'count' }, { value: sum(now, 'analysed'), kind: 'count' }, { value: sum(before, 'analysed'), kind: 'count' });
-          const insufficient = trends.every((t) => t.trend === 'insufficient_data');
-          return {
-            data: { days, current: { from: mid.toISOString(), to: end.toISOString() }, previous: { from: start.toISOString(), to: mid.toISOString() }, trends: trends.slice(0, 10) },
-            facts,
-            evidence: [],
-            insufficient,
-            summary: insufficient
-              ? `The last ${days} days of data (${sum(now, 'analysed')} analysed conversations, ${sum(before, 'analysed')} before) are too few to call any trend.`
-              : rising.length
-                ? `Rising significantly in the last ${days} days of data: ${rising.map((t) => `${t.label} (${pct(t.previous.share.rate)} to ${pct(t.current.share.rate)}, ${t.previous.count} to ${t.current.count})`).join(', ')}.`
-                : `No topic rose significantly in the last ${days} days of data compared with the ${days} days before.`,
+          const mid = new Date(s.to.getTime() - days * DAY);
+          const start = new Date(mid.getTime() - days * DAY);
+          const now = await cells(mid, s.to);
+          const current = windowOf(mid, s.to);
+          const previous = windowOf(start, mid);
+          const topics = topicTrends(now, await cells(start, mid), minSupport).filter((t) => t.key !== 'unclassified');
+          const order = { rising: 0, falling: 1, stable: 2, insufficient_data: 3 } as const;
+          const shown = [...topics].sort((a, b) => order[a.trend] - order[b.trend] || b.current.count - a.current.count).slice(0, MAX_FACTS);
+          const trendFact = (t: TopicTrendDto, i: number): TrendFact => {
+            const subject = { dimension: 'topic' as const, key: t.key, label: t.label };
+            return { id: `t${i + 1}`, current: fact(2 * i + 1, 'topic_share', subject, current, t.current.share), previous: fact(2 * i + 2, 'topic_share', subject, previous, t.previous.share), difference: t.change.difference, low: t.change.low, high: t.change.high, adjustedPValue: t.change.adjustedPValue ?? null, verdict: t.trend };
           };
+          return { scope: scopeOf(now, current), facts: [], trends: shown.map(trendFact), evidence: [], insufficient: topics.every((t) => t.trend === 'insufficient_data') };
         }
+        const limit = args.limit as number;
         if (tool === 'find_evidence') {
-          const limit = args.limit as number;
           const topic = (args.topic as string | undefined) ?? null;
           const field = (args.field as string | undefined) ?? null;
           // A value only narrows a field; without a field it is ignored.
           const value = field ? ((args.value as string | undefined) ?? null) : null;
-          // Quotes behind verified claims only: a field the critic passed, or a primary topic it passed.
-          const rows = await tx.$queryRaw<Array<{ conversation_id: string; external_id: string; segment_id: string; segment_index: number; quote: string }>>`
-            SELECT DISTINCT ON (es.conversation_id) es.conversation_id, c.external_id, es.segment_id, ts.segment_index, es.quote
-            FROM evidence_spans es
-            JOIN extractions e ON e.id = es.extraction_id AND e.organization_id = ${organizationId}::uuid AND e.taxonomy_version_id = ${s.taxonomyVersionId}::uuid
+          // Quotes behind verified claims of each conversation's current extraction only.
+          const found = await queryLatest<Omit<EvidenceRow, 'segment_index'>>(tx, Prisma.sql`
+            WITH ${latestExtractions({ organizationId, taxonomyVersionId: s.taxonomyVersionId, from: s.from, to: s.to })}
+            SELECT DISTINCT ON (es.conversation_id) es.conversation_id, c.external_id, es.segment_id, es.quote
+            FROM latest e
+            JOIN evidence_spans es ON es.extraction_id = e.id AND es.organization_id = ${organizationId}::uuid
             JOIN conversations c ON c.id = es.conversation_id AND c.organization_id = ${organizationId}::uuid
-            JOIN transcript_segments ts ON ts.id = es.segment_id AND ts.organization_id = ${organizationId}::uuid
             LEFT JOIN topic_assignments ta ON ta.extraction_id = e.id AND ta.rank = 0
             LEFT JOIN topics t ON t.id = ta.topic_id
-            WHERE es.organization_id = ${organizationId}::uuid
-              AND (${topic}::text IS NULL OR (t.key = ${topic}::text AND ta.review = 'accepted'))
+            WHERE (${topic}::text IS NULL OR (t.key = ${topic}::text AND ta.review = 'accepted'))
               AND (${field}::text IS NULL OR (es.field = ${field}::text AND e.fields->${field}::text->>'review' = 'accepted'))
-              AND (${field}::text IS NOT NULL OR es.field IN ('topic', 'issue'))
+              AND (${field}::text IS NOT NULL OR (es.field = 'topic' AND ta.review = 'accepted') OR (es.field = 'issue' AND e.fields->'issue'->>'review' = 'accepted'))
               AND (${value}::text IS NULL OR e.fields->${field}::text->>'value' = ${value}::text)
-            ORDER BY es.conversation_id, es.field, es.start
-            LIMIT ${limit}`;
-          const evidence: EvidenceItem[] = rows.map((r) => ({ id: '', conversationId: r.conversation_id, externalId: r.external_id, segmentId: r.segment_id, segmentIndex: r.segment_index, quote: r.quote.slice(0, 300) }));
-          return {
-            data: { topic, field, value, count: evidence.length },
-            facts: [{ value: evidence.length, kind: 'count' }],
-            evidence,
-            insufficient: evidence.length === 0,
-            summary: evidence.length ? `Found ${evidence.length} verified quotes${topic ? ` for this topic` : ''}${field ? ` behind this field` : ''}.` : 'No verified quotes matched.',
-          };
+            ORDER BY es.conversation_id, es.field, es.start, es.id
+            LIMIT ${limit}`);
+          // Looked up afterwards: joining every segment of the organization to find a few is slow.
+          const segments = await tx.transcriptSegment.findMany({ where: { organizationId, id: { in: found.map((r) => r.segment_id) } }, select: { id: true, segmentIndex: true } });
+          const index = new Map(segments.map((x) => [x.id, x.segmentIndex]));
+          const rows = found.flatMap((r) => (index.has(r.segment_id) ? [{ ...r, segment_index: index.get(r.segment_id)! }] : []));
+          return { ...nothing, evidence: rows.map((r) => evidenceItem(r, r.quote)), insufficient: rows.length === 0 };
         }
         // search_transcripts: case-insensitive substring over stored (masked) segment text.
-        const limit = args.limit as number;
         const pattern = `%${escapeLike(args.text as string)}%`;
-        const rows = await tx.$queryRaw<Array<{ conversation_id: string; external_id: string; segment_id: string; segment_index: number; text: string }>>`
-          SELECT DISTINCT ON (ts.conversation_id) ts.conversation_id, c.external_id, ts.id AS segment_id, ts.segment_index, ts.text
+        const rows = await tx.$queryRaw<Array<EvidenceRow & { text: string }>>`
+          SELECT DISTINCT ON (ts.conversation_id) ts.conversation_id, c.external_id, ts.id AS segment_id, ts.segment_index, ts.text, '' AS quote
           FROM transcript_segments ts JOIN conversations c ON c.id = ts.conversation_id AND c.organization_id = ${organizationId}::uuid
           WHERE ts.organization_id = ${organizationId}::uuid AND ts.text ILIKE ${pattern}
           ORDER BY ts.conversation_id, ts.segment_index
           LIMIT ${limit}`;
-        const evidence: EvidenceItem[] = rows.map((r) => ({ id: '', conversationId: r.conversation_id, externalId: r.external_id, segmentId: r.segment_id, segmentIndex: r.segment_index, quote: r.text.slice(0, 200) }));
-        return {
-          data: { count: evidence.length },
-          facts: [{ value: evidence.length, kind: 'count' }],
-          evidence,
-          insufficient: evidence.length === 0,
-          summary: evidence.length ? `${evidence.length} conversations match the search (excerpts are masked transcript text).` : 'No conversation matches the search.',
-        };
+        return { ...nothing, evidence: rows.map((r) => evidenceItem(r, r.text)), insufficient: rows.length === 0 };
       });
+    },
+
+    async rejectEvidence(items) {
+      if (!items.length) return [];
+      const rows = await prisma.transcriptSegment.findMany({ where: { organizationId, id: { in: [...new Set(items.map((e) => e.segmentId))] } }, select: { id: true, conversationId: true, text: true } });
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      return items.filter((e) => {
+        const seg = byId.get(e.segmentId);
+        return !seg || seg.conversationId !== e.conversationId || !seg.text.includes(e.quote);
+      }).map((e) => e.id);
     },
   };
 }
+
+interface EvidenceRow {
+  conversation_id: string;
+  external_id: string;
+  segment_id: string;
+  segment_index: number;
+  quote: string;
+}
+const evidenceItem = (r: EvidenceRow, text: string): EvidenceItem => ({ id: '', conversationId: r.conversation_id, externalId: r.external_id, segmentId: r.segment_id, segmentIndex: r.segment_index, quote: sliceGraphemes(text, 300) });
 
 // --- threads ------------------------------------------------------------------------------------
 
@@ -174,30 +172,40 @@ export interface ChatMessageRow {
   content: string;
   status: string | null;
   toolResults: unknown;
+  statements: unknown;
   citations: string[];
   flags: string[];
   createdAt: string;
 }
 
-const toMessage = (m: { id: string; role: string; content: string; status: string | null; toolResults: Prisma.JsonValue; citations: string[]; flags: string[]; createdAt: Date }): ChatMessageRow => ({
+const toMessage = (m: { id: string; role: string; content: string; status: string | null; toolResults: Prisma.JsonValue; statements: Prisma.JsonValue; citations: string[]; flags: string[]; createdAt: Date }): ChatMessageRow => ({
   id: m.id,
   role: m.role === 'assistant' ? 'assistant' : 'user',
   content: m.content,
   status: m.status,
   toolResults: m.toolResults,
+  statements: m.statements,
   citations: m.citations,
   flags: m.flags,
   createdAt: m.createdAt.toISOString(),
 });
 
 export const DEFAULT_THREAD_TITLE = 'New conversation';
-const titleFrom = (question: string) => {
-  const t = question.replace(/\s+/g, ' ').trim();
-  return t.length > 80 ? `${t.slice(0, 79)}…` : t || DEFAULT_THREAD_TITLE;
-};
+export const MAX_QUESTION_CHARS = 1_000;
+export const CHAT_PAGE_SIZE = 50;
+/** How long a request may hold a thread. Longer than any answer takes; a crashed request frees it by expiry. */
+export const THREAD_CLAIM_MS = 120_000;
+
+/**
+ * Questions are typed by people and can contain personal data ("the customer at 415-555-0134"). They
+ * are masked with the transcript rules before anything else happens, so neither the model provider
+ * nor the database nor a log ever receives the original (R306).
+ */
+export const maskQuestion = (question: string): string => sanitizeFreeText(question.replace(/\s+/g, ' '), MAX_QUESTION_CHARS);
+const titleFrom = (maskedQuestion: string) => truncateSafely(maskedQuestion, 80) || DEFAULT_THREAD_TITLE;
 
 export async function createThread(prisma: PrismaClient, organizationId: string, userId: string, title: string) {
-  return prisma.chatThread.create({ data: { organizationId, userId, title: title.slice(0, 120) || DEFAULT_THREAD_TITLE }, select: { id: true, title: true, createdAt: true, updatedAt: true } });
+  return prisma.chatThread.create({ data: { organizationId, userId, title: sanitizeFreeText(title, 120) || DEFAULT_THREAD_TITLE }, select: { id: true, title: true, createdAt: true, updatedAt: true } });
 }
 
 export async function listThreads(prisma: PrismaClient, organizationId: string, userId: string) {
@@ -205,49 +213,104 @@ export async function listThreads(prisma: PrismaClient, organizationId: string, 
   return rows.map((r) => ({ id: r.id, title: r.title, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() }));
 }
 
-/** A thread with its messages, or null unless it belongs to this user in this organization. */
-export async function getThread(prisma: PrismaClient, organizationId: string, userId: string, threadId: string) {
-  const t = await prisma.chatThread.findFirst({ where: { id: threadId, organizationId, userId }, include: { messages: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 200 } } });
+/**
+ * One page of a thread, newest messages first by default and oldest-first within the page, or null
+ * unless the thread belongs to this user in this organization. `before` is a previousCursor (R308).
+ */
+export async function getThread(prisma: PrismaClient, organizationId: string, userId: string, threadId: string, page: { before?: string; limit?: number } = {}) {
+  const t = await prisma.chatThread.findFirst({ where: { id: threadId, organizationId, userId } });
   if (!t) return null;
-  return { id: t.id, title: t.title, createdAt: t.createdAt.toISOString(), updatedAt: t.updatedAt.toISOString(), messages: t.messages.map(toMessage) };
+  const limit = Math.min(200, Math.max(1, page.limit ?? CHAT_PAGE_SIZE));
+  const cursor = page.before === undefined ? null : decodeCursor(page.before, TimeIdCursor);
+  if (page.before !== undefined && !cursor) throw new AppError('validation_failed', 'The cursor is not valid.');
+  const at = cursor ? new Date(cursor.t) : null;
+  const rows = await prisma.chatMessage.findMany({
+    where: { organizationId, threadId, ...(cursor && at ? { OR: [{ createdAt: { lt: at } }, { createdAt: at, id: { lt: cursor.id } }] } : {}) },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: limit + 1,
+  });
+  const shown = rows.slice(0, limit).reverse();
+  const oldest = shown[0];
+  return {
+    id: t.id,
+    title: t.title,
+    createdAt: t.createdAt.toISOString(),
+    updatedAt: t.updatedAt.toISOString(),
+    messages: shown.map(toMessage),
+    previousCursor: rows.length > limit && oldest ? encodeCursor({ t: oldest.createdAt.toISOString(), id: oldest.id }) : null,
+  };
 }
 
-/** The last messages of a thread, oldest first, for the planner's context (bounded). */
+/** The last messages of a thread, oldest first, for the planner's context (bounded, and masked again for rows stored before masking). */
 export async function recentHistory(prisma: PrismaClient, organizationId: string, threadId: string, limit = 6) {
   const rows = await prisma.chatMessage.findMany({ where: { organizationId, threadId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: limit, select: { role: true, content: true } });
-  return rows.reverse().map((r) => ({ role: r.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: r.content.slice(0, 500) }));
+  return rows.reverse().map((r) => ({ role: r.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: sanitizeFreeText(r.content, 500) }));
 }
 
-export async function saveExchange(
-  prisma: PrismaClient,
-  args: { organizationId: string; threadId: string; question: string; answer: string; status: string; toolResults: Prisma.InputJsonValue; citations: string[]; flags: string[]; provider: string; model: string; promptVersion: string; modelCalls: number },
-): Promise<ChatMessageRow> {
-  // Both rows are written in one transaction, where now() is a single instant: explicit, ordered
-  // timestamps keep the question before its answer in every listing.
-  const asked = new Date();
-  const answered = new Date(asked.getTime() + 1);
-  const [, assistant] = await prisma.$transaction([
-    prisma.chatMessage.create({ data: { organizationId: args.organizationId, threadId: args.threadId, role: 'user', content: args.question, createdAt: asked } }),
-    prisma.chatMessage.create({
+/**
+ * Claims a thread for one question (R309). Returns the claim token, or null while another request
+ * holds it. The check and the claim are one statement, so it works across API processes.
+ */
+export async function claimThread(prisma: PrismaClient, organizationId: string, userId: string, threadId: string, claimMs = THREAD_CLAIM_MS): Promise<string | null> {
+  const token = crypto.randomUUID();
+  const claimed = await prisma.$executeRaw`
+    UPDATE chat_threads SET answering_token = ${token}::uuid, answering_until = now() + ${claimMs} * interval '1 millisecond'
+    WHERE id = ${threadId}::uuid AND organization_id = ${organizationId}::uuid AND user_id = ${userId}::uuid AND (answering_until IS NULL OR answering_until < now())`;
+  return claimed === 1 ? token : null;
+}
+
+export async function releaseThread(prisma: PrismaClient, organizationId: string, threadId: string, token: string): Promise<void> {
+  await prisma.$executeRaw`UPDATE chat_threads SET answering_token = NULL, answering_until = NULL WHERE id = ${threadId}::uuid AND organization_id = ${organizationId}::uuid AND answering_token = ${token}::uuid`;
+}
+
+export interface Exchange {
+  organizationId: string;
+  threadId: string;
+  /** The claim this answer was made under; a request that lost its claim saves nothing. */
+  claim: string;
+  /** Already masked (maskQuestion). */
+  question: string;
+  answer: string;
+  status: string;
+  toolResults: readonly object[];
+  statements: readonly object[];
+  citations: string[];
+  flags: string[];
+  provider: string;
+  model: string;
+  promptVersion: string;
+  modelCalls: number;
+}
+
+/** Stores a question and its answer together, after everything already in the thread, and frees the thread. */
+export async function saveExchange(prisma: PrismaClient, x: Exchange): Promise<ChatMessageRow> {
+  return prisma.$transaction(async (tx) => {
+    const [thread] = await tx.$queryRaw<Array<{ title: string }>>`SELECT title FROM chat_threads WHERE id = ${x.threadId}::uuid AND organization_id = ${x.organizationId}::uuid AND answering_token = ${x.claim}::uuid AND answering_until > now() FOR UPDATE`;
+    if (!thread) throw new AppError('conflict', 'This answer took too long and was discarded. Ask again.');
+    // Strictly after the last message, even if this server's clock is behind the one that wrote it.
+    const last = await tx.chatMessage.findFirst({ where: { threadId: x.threadId, organizationId: x.organizationId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { createdAt: true } });
+    const asked = new Date(Math.max(Date.now(), (last?.createdAt.getTime() ?? 0) + 1));
+    await tx.chatMessage.create({ data: { organizationId: x.organizationId, threadId: x.threadId, role: 'user', content: x.question, createdAt: asked } });
+    const assistant = await tx.chatMessage.create({
       data: {
-        organizationId: args.organizationId,
-        threadId: args.threadId,
+        organizationId: x.organizationId,
+        threadId: x.threadId,
         role: 'assistant',
-        content: args.answer,
-        status: args.status,
-        toolResults: args.toolResults,
-        citations: args.citations,
-        flags: args.flags,
-        provider: args.provider,
-        model: args.model,
-        promptVersion: args.promptVersion,
-        modelCalls: args.modelCalls,
-        createdAt: answered,
+        content: x.answer,
+        status: x.status,
+        toolResults: x.toolResults,
+        statements: x.statements,
+        citations: x.citations,
+        flags: x.flags,
+        provider: x.provider,
+        model: x.model,
+        promptVersion: x.promptVersion,
+        modelCalls: x.modelCalls,
+        createdAt: new Date(asked.getTime() + 1),
       },
-    }),
-    prisma.chatThread.update({ where: { id: args.threadId }, data: { updatedAt: new Date() } }),
+    });
     // A thread still on its default title is named after its first question.
-    prisma.chatThread.updateMany({ where: { id: args.threadId, organizationId: args.organizationId, title: DEFAULT_THREAD_TITLE }, data: { title: titleFrom(args.question) } }),
-  ]);
-  return toMessage(assistant);
+    await tx.chatThread.update({ where: { id: x.threadId }, data: { answeringToken: null, answeringUntil: null, ...(thread.title === DEFAULT_THREAD_TITLE ? { title: titleFrom(x.question) } : {}) } });
+    return toMessage(assistant);
+  });
 }

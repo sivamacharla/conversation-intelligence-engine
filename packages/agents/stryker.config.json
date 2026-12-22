@@ -12,7 +12,9 @@
     "src/agents/extraction.ts",
     "src/agents/critic.ts",
     "src/loop.ts",
-    "src/sampling.ts"
+    "src/sampling.ts",
+    "src/chat/statements.ts",
+    "src/chat/verify.ts"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [

@@ -1,13 +1,14 @@
 import { hostname } from 'node:os';
 import { mockHandlers } from '@cie/agents';
-import { executeAction, expireActions, reconcileAnalysis, reconcileIngestionJobs, relayOutbox, runIngestionJob, type ClaimedTask, type PrismaClient } from '@cie/db';
+import { applyRetention, executeAction, expireActions, expireReservations, reconcileActions, reconcileAnalysis, reconcileAudioJobs, reconcileIngestionJobs, relayOutbox, runAudioJob, runIngestionJob, type ClaimedTask, type PrismaClient } from '@cie/db';
 import { contextFromTraceparent } from '@cie/observability';
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { createProvider, type LlmProvider } from '@cie/providers';
+import { createTranscription, type TranscriptionProvider } from '@cie/transcription';
 import { Worker, type ConnectionOptions } from 'bullmq';
 import type { Logger } from 'pino';
 import type { WorkerConfig } from './config';
-import { ActionJob, createTaskQueue, IngestionJobMessage, publishEvent, QUEUE_NAME, TaskJob } from './queue';
+import { AUDIO_QUEUE_NAME, AudioJobMessage, ActionJob, createTaskQueue, IngestionJobMessage, publishEvent, QUEUE_NAME, TaskJob } from './queue';
 import { runTask, type TaskOutcome } from './runner';
 
 export interface StartWorkerOptions {
@@ -17,6 +18,8 @@ export interface StartWorkerOptions {
   connection: ConnectionOptions;
   /** Defaults to the configured provider (mock unless explicitly configured). */
   provider?: LlmProvider;
+  /** Defaults to the configured transcription (mock unless explicitly configured). */
+  transcription?: TranscriptionProvider;
   workerId?: string;
   onTask?: (job: TaskJob, outcome: TaskOutcome) => void;
   beforeCommit?: (task: ClaimedTask) => Promise<void>;
@@ -30,7 +33,9 @@ export interface RunningWorker {
   /** Stops taking jobs, waits up to SHUTDOWN_GRACE_MS for running ones, then aborts them. */
   stop(): Promise<void>;
   relayOnce(): Promise<{ published: number; failed: number }>;
-  reconcileOnce(): Promise<{ expired: number; reannounced: number; expiredActions: number; ingestionJobs: { requeued: number; reannounced: number } }>;
+  reconcileOnce(): Promise<{ expired: number; reannounced: number; expiredActions: number; actions: { recovered: number; exhausted: number; reannounced: number }; ingestionJobs: { requeued: number; reannounced: number; exhausted: number }; audioJobs: { requeued: number; reannounced: number; exhausted: number } }>;
+  /** The background loops have run recently: used by the container health check. */
+  healthy(): boolean;
 }
 
 /** A self-rescheduling loop (no overlap between runs) that backs off after errors. */
@@ -69,29 +74,43 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
   const provider = options.provider ?? createProvider(config.provider, { handlers: mockHandlers });
   const shutdown = new AbortController();
   const queue = createTaskQueue(connection, config.QUEUE_PREFIX);
+  const audioQueue = createTaskQueue(connection, config.QUEUE_PREFIX, AUDIO_QUEUE_NAME);
+  const transcription = options.transcription ?? createTranscription(config.transcription);
   const log = logger.child({ workerId });
 
   const tracer = trace.getTracer('cie-worker');
-  const worker = new Worker(
-    QUEUE_NAME,
-    // Each job runs in a CONSUMER span whose parent is the API request that created the work.
-    async (job) =>
-      tracer.startActiveSpan(`job ${job.name}`, { kind: SpanKind.CONSUMER, attributes: { 'messaging.operation.type': 'process', 'cie.job.attempt': job.attemptsMade + 1 } }, contextFromTraceparent((job.data as { traceparent?: unknown }).traceparent), async (span) => {
-        try {
-          const outcome = await processJob(job);
-          span.setAttribute('cie.job.outcome', String(outcome));
-          return outcome;
-        } catch (error) {
-          span.setStatus({ code: SpanStatusCode.ERROR });
-          throw error;
-        } finally {
-          span.end();
-        }
-      }),
-    { connection, prefix: config.QUEUE_PREFIX, concurrency: config.WORKER_CONCURRENCY, autorun: true },
-  );
+  // Each job runs in a CONSUMER span whose parent is the API request that created the work.
+  const handle = async (job: { name: string; id?: string; data: unknown; attemptsMade: number; timestamp: number; delay: number }) =>
+    tracer.startActiveSpan(`job ${job.name}`, { kind: SpanKind.CONSUMER, attributes: { 'messaging.operation.type': 'process', 'cie.job.attempt': job.attemptsMade + 1, 'cie.job.wait_ms': Math.max(0, Date.now() - job.timestamp - job.delay) } }, contextFromTraceparent((job.data as { traceparent?: unknown }).traceparent), async (span) => {
+      try {
+        const outcome = await processJob(job);
+        span.setAttribute('cie.job.outcome', String(outcome));
+        return outcome;
+      } catch (error) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    });
+  const consume = (name: string, concurrency: number) => {
+    const w = new Worker(name, handle, { connection, prefix: config.QUEUE_PREFIX, concurrency, autorun: true, lockDuration: config.QUEUE_LOCK_MS, stalledInterval: Math.max(1_000, Math.floor(config.QUEUE_LOCK_MS / 3)), maxStalledCount: 10 });
+    w.on('error', (error) => log.warn({ err: { name: error.name } }, 'queue connection error'));
+    return w;
+  };
+  const workers = [...(config.WORKER_ROLES.has('analysis') ? [consume(QUEUE_NAME, config.WORKER_CONCURRENCY)] : []), ...(config.WORKER_ROLES.has('audio') ? [consume(AUDIO_QUEUE_NAME, config.AUDIO_CONCURRENCY)] : [])];
 
   async function processJob(job: { name: string; id?: string; data: unknown }): Promise<string> {
+      if (job.name === 'audio') {
+        const msg = AudioJobMessage.safeParse(job.data);
+        if (!msg.success) {
+          log.warn({ jobId: job.id }, 'malformed job ignored');
+          return 'invalid';
+        }
+        const outcome = await runAudioJob(prisma, msg.data.organizationId, msg.data.audioJobId, workerId, transcription, { ingest: config.ingest, leaseMs: config.TASK_LEASE_MS, heartbeatMs: Math.min(1_000, config.HEARTBEAT_MS), timeoutMs: config.AUDIO_TIMEOUT_MS, shutdown: shutdown.signal });
+        log.info({ audioJobId: msg.data.audioJobId, outcome }, 'audio job finished');
+        return outcome;
+      }
       if (job.name === 'ingestion') {
         const msg = IngestionJobMessage.safeParse(job.data);
         if (!msg.success) {
@@ -108,7 +127,7 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
           log.warn({ jobId: job.id }, 'malformed job ignored');
           return 'invalid';
         }
-        const outcome = await executeAction(prisma, action.data.organizationId, action.data.proposalId, workerId, { fail: options.failAction });
+        const outcome = await executeAction(prisma, action.data.organizationId, action.data.proposalId, workerId, { fail: options.failAction, leaseMs: config.TASK_LEASE_MS });
         log.info({ proposalId: action.data.proposalId, outcome }, 'action job finished');
         options.onAction?.(action.data, outcome);
         return outcome;
@@ -138,19 +157,33 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
       options.onTask?.(parsed.data, outcome);
       return outcome;
   }
-  worker.on('error', (error) => log.warn({ err: { name: error.name } }, 'queue connection error'));
+  audioQueue.on('error', (error) => log.warn({ err: { name: error.name } }, 'queue connection error'));
   queue.on('error', (error) => log.warn({ err: { name: error.name } }, 'queue connection error'));
-  await worker.waitUntilReady();
+  await Promise.all(workers.map((w) => w.waitUntilReady()));
 
-  const relay = () => relayOutbox(prisma, (event) => publishEvent(queue, event));
+  let lastRelay = Date.now();
+  const relay = async () => {
+    const r = await relayOutbox(prisma, (event) => publishEvent(queue, event, audioQueue));
+    lastRelay = Date.now();
+    return r;
+  };
   const reconcile = async () => {
     const result = await reconcileAnalysis(prisma, { orphanAfterMs: config.ORPHAN_AFTER_MS });
     // Approvals that ran out of time become expired, so nothing executes on a stale decision.
     const expired = await expireActions(prisma);
+    const reservations = await expireReservations(prisma);
+    const actions = await reconcileActions(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
     const jobs = await reconcileIngestionJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
-    return { ...result, expiredActions: expired, ingestionJobs: jobs };
+    const audio = await reconcileAudioJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
+    if (audio.requeued + audio.exhausted + audio.reannounced + reservations + actions.recovered + actions.exhausted + actions.reannounced + jobs.requeued + jobs.exhausted + jobs.reannounced > 0) log.warn({ actions, jobs, audio, reservations }, 'recovered interrupted work');
+    return { ...result, expiredActions: expired, actions, ingestionJobs: jobs, audioJobs: audio };
   };
   const relayLoop = loop('relay', config.RELAY_INTERVAL_MS, log, relay);
+  // Deletes what is past its retention; hourly is enough, and every worker may run it.
+  const retentionLoop = loop('retention', 3_600_000, log, async () => {
+    const r = await applyRetention(prisma);
+    if (r.conversations + r.threads > 0) log.info(r, 'retention applied');
+  }, 60_000);
   const reconcileLoop = loop('reconcile', config.RECONCILE_INTERVAL_MS, log, reconcile, config.RECONCILE_INTERVAL_MS);
   log.info({ provider: provider.name, model: provider.model, concurrency: config.WORKER_CONCURRENCY }, 'worker started');
 
@@ -158,18 +191,19 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
   return {
     workerId,
     relayOnce: relay,
+    healthy: () => !stopping && Date.now() - lastRelay < Math.max(60_000, 4 * config.RELAY_INTERVAL_MS),
     reconcileOnce: reconcile,
     stop() {
       stopping ??= (async () => {
         log.info('worker stopping');
-        await Promise.all([relayLoop.stop(), reconcileLoop.stop()]);
+        await Promise.all([relayLoop.stop(), reconcileLoop.stop(), retentionLoop.stop()]);
         const grace = setTimeout(() => shutdown.abort(), config.SHUTDOWN_GRACE_MS);
         try {
-          await worker.close();
+          await Promise.all(workers.map((w) => w.close()));
         } finally {
           clearTimeout(grace);
           shutdown.abort();
-          await queue.close();
+          await Promise.all([queue.close(), audioQueue.close()]);
         }
         log.info('worker stopped');
       })();
