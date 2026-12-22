@@ -141,15 +141,22 @@ describe('B-idem: crashes and lost responses', () => {
     await up.finish();
     up.abort(); // the client goes away before reading the response
     await up.response;
-    const batch = await waitFor(() => batchByKey('lost-key-0001'), (b) => b !== null && b.status !== 'processing' && b.status !== 'received');
+    const settled = (b: Awaited<ReturnType<typeof batchByKey>>) => b !== null && b.status !== 'processing' && b.status !== 'received';
+    // Three truthful outcomes, depending on how far the server got before it saw the disconnect.
+    const batch = await waitFor(() => batchByKey('lost-key-0001'), settled, 10_000);
     const retry = await upload(t.app, { token, fileName: 'slow.jsonl', content, idempotencyKey: 'lost-key-0001' });
-    if (batch!.status === 'completed') {
+    if (batch === null) {
+      // It saw the disconnect before creating a batch: nothing was stored, and the retry starts fresh.
+      expect(retry.statusCode).toBe(201);
+      expect(retry.json<UploadBody>()).toMatchObject({ replayed: false, batch: { retryOf: null } });
+    } else if (batch.status === 'completed') {
       expect(retry.statusCode).toBe(200);
       expect(retry.json<UploadBody>().replayed).toBe(true);
     } else {
-      expect(batch!.errorCode).toBe('ingestion_interrupted');
+      expect(settled(batch), `batch still ${batch.status} after 10 s`).toBe(true);
+      expect(batch.errorCode).toBe('ingestion_interrupted');
       expect(retry.statusCode).toBe(201);
-      expect(retry.json<UploadBody>().batch.retryOf).toBe(batch!.id);
+      expect(retry.json<UploadBody>().batch.retryOf).toBe(batch.id);
     }
     expect(await db().conversation.count({ where: { organizationId: orgId } })).toBe(600);
   });
@@ -383,13 +390,16 @@ describe('B-crash: a client disconnect after a complete upload', () => {
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/server.ts'], {
       cwd: fileURLToPath(new URL('../../', import.meta.url)),
       env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: inject('testDatabaseUrl'), API_HOST: '127.0.0.1', API_PORT: String(port), DEMO_LOGIN_ENABLED: 'true', LOG_LEVEL: 'warn', RATE_LIMIT_MAX: '10000', RATE_LIMIT_UPLOADS_PER_MIN: '10000', RATE_LIMIT_LOGINS_PER_MIN: '10000' },
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
     children.push(child);
+    // Kept so a failed start says why (configuration errors name variables, never values).
+    let stderr = '';
+    child.stderr?.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4_000)));
     let exitCode: number | null | undefined;
     child.once('exit', (code) => (exitCode = code));
     const health = () => fetch(`http://127.0.0.1:${port}/health/live`).then((r) => r.status).catch(() => 0);
-    expect(await waitFor(health, (s) => s === 200, 30_000)).toBe(200);
+    expect(await waitFor(health, (s) => s === 200 || exitCode !== undefined, 60_000), `API did not start (exit ${exitCode}): ${stderr}`).toBe(200);
     const bearer = ((await (await fetch(`http://127.0.0.1:${port}/v1/auth/demo-login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: HARBOR.analyst, issueBearerToken: true }) })).json()) as { token: string }).token;
 
     // Hold the batch insert for 2 s, so the client disconnects after the route created its source

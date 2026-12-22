@@ -62,9 +62,11 @@ jobs:
       # API (PostgreSQL) and worker (PostgreSQL + Redis) integration tests.
       - run: pnpm test:integration
       - name: Mock evaluation (invariants gate; accuracy is reported, not claimed)
+        id: eval
         run: pnpm eval:check
       - name: Keep the evaluation report
-        if: always()
+        # Also when the eval fails, but not when an earlier step failed and it never ran.
+        if: always() && steps.eval.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: mock-eval
