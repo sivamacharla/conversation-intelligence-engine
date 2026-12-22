@@ -1,3 +1,5 @@
+import { actionPlanMock } from '../actions';
+import { chatMockHandlers } from '../chat/mock';
 import type { MockHandler } from '@cie/providers';
 import { looksLikeInjection } from '../validators';
 import { PRODUCT_RULES, RESOLUTION_RULES, SENTIMENT_RULES, sentenceAt, TOPIC_RULES, URGENCY_RULES, type TopicRule } from './lexicon';
@@ -77,7 +79,7 @@ const extract: MockHandler = (data, { fault }) => {
   const allowed = new Set(input.taxonomy.map((t) => t.key));
   const matches = topicMatches(segs, allowed);
   const primary = matches[0];
-  const out: Record<string, unknown> = { schemaVersion: 'extraction.v1' };
+  const out: Record<string, unknown> = { schemaVersion: 'extraction.v2' };
   out.intent = primary ? present(primary.rule.intent, quoteAt(primary.seg, primary.at)) : notMentioned;
   out.issue = primary ? present(quoteAt(primary.seg, primary.at).quote, quoteAt(primary.seg, primary.at)) : notMentioned;
   const product = PRODUCT_RULES.map(([name, p]) => ({ name, hit: find(cust, p) })).find((x) => x.hit);
@@ -116,7 +118,7 @@ const extract: MockHandler = (data, { fault }) => {
       : resolution?.value === 'escalated'
         ? present('Another team follows up', resolution.q)
         : notMentioned;
-  out.topics = matches.slice(0, 3).map((m, i) => ({ key: m.rule.key, confidence: i === 0 ? 0.8 : 0.4 }));
+  out.topics = matches.slice(0, 3).map((m, i) => ({ key: m.rule.key, confidence: i === 0 ? 0.8 : 0.4, evidence: [quoteAt(m.seg, m.at)] }));
   out.confidence = primary ? 0.7 : 0.2;
 
   const injected = segs.find((s) => looksLikeInjection(s.text));
@@ -145,6 +147,7 @@ const SUPPORT: Record<string, (value: string | null, quote: string) => boolean> 
   urgency: (value, quote) => (value === 'high' ? URGENCY_RULES.high.test(quote) : value === 'low' ? URGENCY_RULES.low.test(quote) : !URGENCY_RULES.high.test(quote)),
   resolution: (value, quote) => RESOLUTION_RULES.some(([v, p]) => v === value && p.test(quote)),
   nextStep: (_value, quote) => RESOLUTION_RULES.some(([v, p]) => (v === 'callback_scheduled' || v === 'escalated') && p.test(quote)),
+  topic: (value, quote) => TOPIC_RULES.some((r) => r.key === value && r.pattern.test(quote)),
 };
 
 /** Mock "critic": re-applies the same rules to each claim's quotes, so it agrees with the mock extractor by construction. */
@@ -156,11 +159,13 @@ const critique: MockHandler = (data, { fault }) => {
     return { field, outcome: ok ? 'pass' : 'fail', reason: ok ? 'supported' : 'quote_does_not_support_value' };
   });
   if (fault === 'unsupported' && verdicts[0]) verdicts[0] = { field: verdicts[0].field, outcome: 'fail', reason: 'insufficient_evidence' };
-  return { schemaVersion: 'critic.v1', verdicts };
+  return { schemaVersion: 'critic.v2', verdicts };
 };
 
 export const mockHandlers: Record<string, MockHandler> = {
   'discovery.propose': discover,
   'extraction.extract': extract,
   'critic.review': critique,
+  ...chatMockHandlers,
+  'actions.plan': actionPlanMock,
 };

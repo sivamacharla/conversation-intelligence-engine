@@ -1,12 +1,12 @@
-import { ProviderError } from './errors';
-import { estimateTokens, type GenerateRequest, type GenerateResult, type LlmProvider, type Usage } from './types';
+import { ProviderError, type ProviderErrorKind } from './errors';
+import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider, type Usage } from './types';
 
-/** Limits for one run. Every limit is checked before a call is sent, using an estimate. */
+/** Limits for one run. Every limit is checked before a call is sent, against its worst case. */
 export interface Budget {
   maxRequests: number;
   maxInputTokens: number;
   maxOutputTokens: number;
-  /** Only enforced when a price table is configured for the model. */
+  /** Enforced only with a price for the model; without one, calls are refused (fail closed). */
   maxCostUsd?: number;
 }
 
@@ -17,13 +17,43 @@ export interface BudgetUsage {
   requests: number;
   inputTokens: number;
   outputTokens: number;
-  /** null when no price is configured for a model that was used. */
+  /** null once a model without a configured price was used (cost then unknown). */
   costUsd: number | null;
 }
 
-/** One held reservation. settle() is called exactly once, with the reported usage or null on failure. */
+/** Refusals that never reach the model: nothing to charge but the request. */
+const REFUSED: ReadonlySet<ProviderErrorKind> = new Set(['rate_limited', 'auth', 'invalid_request', 'model_unavailable', 'context_too_large', 'budget_exceeded']);
+
+export interface ChargeableFailure {
+  kind: ProviderErrorKind;
+  /** HTTP status of the provider's error response, when it answered with one. */
+  status?: number;
+}
+
+/**
+ * What one finished request costs in tokens:
+ * - reported usage, sanitised with the worst case as fallback (E05);
+ * - nothing for a request the provider refused, or answered with an error response;
+ * - the worst case that was held when no answer arrived (timeout, dropped connection, cancellation
+ *   in flight, unknown error), because the provider may have processed and billed it.
+ */
+export function chargeFor(usage: Usage | null | undefined, failure: ChargeableFailure | undefined, worstCase: { inputTokens: number; outputTokens: number }): Usage {
+  if (usage) return normalizeUsage(usage, worstCase);
+  if (failure && (REFUSED.has(failure.kind) || failure.status !== undefined)) return { inputTokens: 0, outputTokens: 0, estimated: true };
+  return normalizeUsage(null, worstCase);
+}
+
+export function costOf(prices: PriceTable, model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
+  const price = prices[model];
+  return price ? (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000 : null;
+}
+
+/**
+ * One held reservation. settle() charges the finished request (see chargeFor) and releases the
+ * hold. Only the first call counts; later calls do nothing (E04).
+ */
 export interface BudgetHold {
-  settle(model: string, usage: Usage | null): Promise<void>;
+  settle(model: string, usage: Usage | null, failure?: ChargeableFailure): Promise<void>;
 }
 
 /**
@@ -46,28 +76,29 @@ export class BudgetTracker implements BudgetGate {
   ) {}
 
   costOf(model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
-    const price = this.prices[model];
-    return price ? (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000 : null;
+    return costOf(this.prices, model, usage);
   }
 
   /**
-   * Holds the worst case of one call (its estimated input and its full output allowance) and
-   * throws budget_exceeded if that, with what was used and what is held, could pass any limit.
-   * The returned function releases the hold; call it exactly once, after recording usage or on failure.
+   * Holds the worst case of one call (its estimated input and its full output allowance) and throws
+   * budget_exceeded if that, with what was used and what is held, could pass any limit. A cost limit
+   * with no price for the model refuses the call: the limit could not be enforced (fail closed).
+   * The returned function releases the hold.
    */
   reserve(model: string, estimatedInput: number, maxOutput: number): () => void {
     const b = this.budget;
-    const cost = this.costOf(model, { inputTokens: estimatedInput, outputTokens: maxOutput }) ?? 0;
+    const cost = this.costOf(model, { inputTokens: estimatedInput, outputTokens: maxOutput });
+    if (b.maxCostUsd !== undefined && cost === null) throw new ProviderError('budget_exceeded', { issues: ['no price configured for the model'] });
     const over =
       this.used.requests + this.held.requests + 1 > b.maxRequests ||
       this.used.inputTokens + this.held.inputTokens + estimatedInput > b.maxInputTokens ||
       this.used.outputTokens + this.held.outputTokens + maxOutput > b.maxOutputTokens ||
-      (b.maxCostUsd !== undefined && this.used.costUsd !== null && this.used.costUsd + this.held.costUsd + cost > b.maxCostUsd);
+      (b.maxCostUsd !== undefined && (this.used.costUsd ?? Number.POSITIVE_INFINITY) + this.held.costUsd + (cost ?? 0) > b.maxCostUsd);
     if (over) throw new ProviderError('budget_exceeded');
     this.held.requests++;
     this.held.inputTokens += estimatedInput;
     this.held.outputTokens += maxOutput;
-    this.held.costUsd += cost;
+    this.held.costUsd += cost ?? 0;
     let released = false;
     return () => {
       if (released) return;
@@ -75,7 +106,7 @@ export class BudgetTracker implements BudgetGate {
       this.held.requests--;
       this.held.inputTokens -= estimatedInput;
       this.held.outputTokens -= maxOutput;
-      this.held.costUsd -= cost;
+      this.held.costUsd -= cost ?? 0;
     };
   }
 
@@ -87,17 +118,21 @@ export class BudgetTracker implements BudgetGate {
     } catch (error) {
       return Promise.reject(error as Error);
     }
+    let settled = false;
     return Promise.resolve({
-      settle: (settledModel, usage) => {
+      settle: (settledModel, usage, failure) => {
+        if (settled) return Promise.resolve();
+        settled = true;
         release();
-        this.record(settledModel, usage ?? { inputTokens: 0, outputTokens: 0, estimated: true });
+        this.record(settledModel, chargeFor(usage, failure, { inputTokens: estimatedInput, outputTokens: maxOutput }));
         return Promise.resolve();
       },
     });
   }
 
-  /** A failed call still counts as a request (a provider may bill it); tokens count only when reported. */
-  record(model: string, usage: Usage): void {
+  /** Counts one request and its tokens. Malformed numbers count as zero here; settle() passes sanitised usage. */
+  record(model: string, reported: Usage): void {
+    const usage = normalizeUsage(reported, { inputTokens: 0, outputTokens: 0 });
     this.used.requests++;
     this.used.inputTokens += usage.inputTokens;
     this.used.outputTokens += usage.outputTokens;
@@ -106,23 +141,27 @@ export class BudgetTracker implements BudgetGate {
   }
 }
 
-/** Refuses calls that could exceed the run's budget, and records what each call used. */
+/** Refuses calls that could exceed the run's budget, and charges what each call used. */
 export function withBudget(provider: LlmProvider, gate: BudgetGate): LlmProvider {
   return {
     name: provider.name,
     model: provider.model,
     async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+      // A request that is already cancelled holds nothing and reaches no provider (E06).
+      if (request.signal?.aborted) throw new ProviderError('aborted', { provider: provider.name });
       const estimated = estimateTokens(request.messages.map((m) => m.content).join('\n'));
       const hold = await gate.hold(provider.model, estimated, request.maxOutputTokens);
       let result: GenerateResult<T>;
       try {
         result = await provider.generate(request);
       } catch (error) {
-        // A failed call still counts as a request (a provider may bill it); no tokens were reported.
-        await hold.settle(provider.model, null);
+        // A failed call still counts as a request; its tokens are charged by chargeFor.
+        const pe = error instanceof ProviderError ? error : null;
+        await hold.settle(provider.model, pe?.details.usage ?? null, pe ? { kind: pe.kind, status: pe.details.status } : { kind: 'network' });
         throw error;
       }
-      await hold.settle(result.model, result.usage);
+      // Charge under the model that was priced and held, not a name the provider reports back.
+      await hold.settle(provider.model, result.usage);
       return result;
     },
   };

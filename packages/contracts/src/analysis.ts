@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Count, Instant, Uuid } from './common';
+import { Count, CountRecord, Instant, Uuid } from './common';
 import { AGENT_RUN_STATUSES, AGENT_TASK_STATUSES } from './state-machine';
 
 /** Hard ceilings for one analysis run. The defaults are deliberately small. */
@@ -34,6 +34,8 @@ export const CreateAnalysisRunBody = z
       .object({
         maxRequests: z.number().int().min(1).max(ANALYSIS_LIMITS.maxRequests).default(ANALYSIS_LIMITS.defaultMaxRequests),
         maxTokens: z.number().int().min(1_000).max(ANALYSIS_LIMITS.maxTokens).default(ANALYSIS_LIMITS.defaultMaxTokens),
+        /** A spending limit. Refused unless a price is configured for the server's model (fail closed). */
+        maxCostUsd: z.number().positive().max(10_000).optional(),
       })
       .strict()
       .default({ maxRequests: ANALYSIS_LIMITS.defaultMaxRequests, maxTokens: ANALYSIS_LIMITS.defaultMaxTokens }),
@@ -50,10 +52,10 @@ export const TopicSummaryDto = z.object({
   conversations: Count,
   share: z.number().min(0).max(1),
   needsReview: Count,
-  byProduct: z.record(z.string(), Count),
-  byRegion: z.record(z.string(), Count),
-  sentiment: z.record(z.string(), Count),
-  resolution: z.record(z.string(), Count),
+  byProduct: CountRecord,
+  byRegion: CountRecord,
+  sentiment: CountRecord,
+  resolution: CountRecord,
   firstHalf: Count,
   secondHalf: Count,
   emerging: z.boolean(),
@@ -61,12 +63,17 @@ export const TopicSummaryDto = z.object({
 export type TopicSummaryDto = z.infer<typeof TopicSummaryDto>;
 
 export const RunSummaryDto = z.object({
+  /** Conversations with a stored extraction (the denominator of topic shares). */
   conversations: Count,
+  /** Every conversation in scope (the denominator of coverage). Missing in summaries written before it existed. */
+  population: Count.optional(),
   accepted: Count,
   needsReview: Count,
   failed: Count,
   coverage: z.number().min(0).max(1),
   window: z.object({ from: Instant, to: Instant }).nullable(),
+  /** False when the window is too short to compare halves; then no topic is marked emerging (E03). Summaries stored before this field existed read as false. */
+  trendAvailable: z.boolean().default(false),
   topics: z.array(TopicSummaryDto),
 });
 export type RunSummaryDto = z.infer<typeof RunSummaryDto>;
@@ -78,7 +85,15 @@ export const AnalysisRunDto = z.object({
   conversations: Count,
   taxonomyVersionId: z.string().nullable(),
   provider: z.string(),
-  budget: z.object({ maxRequests: Count, maxTokens: Count, usedRequests: Count, usedTokens: Count }),
+  budget: z.object({
+    maxRequests: Count,
+    maxTokens: Count,
+    usedRequests: Count,
+    usedTokens: Count,
+    maxCostUsd: z.number().nonnegative().nullable(),
+    /** Held or used spend; 0 when no price is configured (then cost is not tracked). */
+    usedCostUsd: z.number().nonnegative(),
+  }),
   errorCode: z.string().nullable(),
   errorMessage: z.string().nullable(),
   cancelRequested: z.boolean(),
@@ -177,6 +192,19 @@ export const ExtractionDto = z.object({
   flags: z.array(z.string()),
   createdAt: Instant,
   fields: z.record(z.enum(EXTRACTION_FIELD_NAMES), ExtractionFieldDto),
-  topics: z.array(z.object({ id: z.string(), key: z.string(), label: z.string(), rank: Count, confidence: z.number().min(0).max(1) })),
+  topics: z.array(
+    z.object({
+      id: z.string(),
+      key: z.string(),
+      label: z.string(),
+      rank: Count,
+      confidence: z.number().min(0).max(1),
+      review: z.enum(['accepted', 'needs_review']),
+      reasons: z.array(z.string()),
+      evidence: z.array(EvidenceDto),
+    }),
+  ),
+  /** The model's self-reported confidence; `confidence` is capped by verified support. */
+  modelConfidence: z.number().min(0).max(1).nullable(),
 });
 export type ExtractionDto = z.infer<typeof ExtractionDto>;

@@ -85,3 +85,18 @@ export const UploadResultDto = z.object({
   rejectionsPreview: z.array(IngestionRejectionDto),
 });
 export type UploadResultDto = z.infer<typeof UploadResultDto>;
+
+/** An upload stored by the API and ingested by the worker (POST /v1/ingestion/jobs). */
+export const IngestionJobDto = z.object({
+  id: z.string(),
+  status: z.enum(['queued', 'running', 'completed', 'failed']),
+  fileName: z.string().nullable(),
+  byteSize: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  batchId: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  attempts: z.number().int().nonnegative(),
+  createdAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type IngestionJobDto = z.infer<typeof IngestionJobDto>;

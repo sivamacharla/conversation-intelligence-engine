@@ -11,14 +11,19 @@ export interface RetryOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+/** Waits ms, or rejects at once when the signal aborts. Leaves no timer or listener behind (E07). */
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new ProviderError('aborted'));
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
+    const onAbort = () => {
       clearTimeout(timer);
       reject(new ProviderError('aborted'));
-    });
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -37,6 +42,7 @@ export function withRetries(provider: LlmProvider, options: RetryOptions = {}): 
     name: provider.name,
     model: provider.model,
     async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+      if (request.signal?.aborted) throw new ProviderError('aborted', { provider: provider.name });
       for (let attempt = 1; ; attempt++) {
         try {
           const result = await provider.generate(request);

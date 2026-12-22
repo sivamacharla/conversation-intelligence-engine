@@ -9,8 +9,8 @@ describe('loadConfig', () => {
     expect(config.demoLoginEnabled).toBe(false);
     expect(config.host).toBe('127.0.0.1');
     expect(config.llmProvider).toBe('mock');
-    // M2 added the analysis-run limit; every default is still asserted.
-    expect(config.rateLimit).toEqual({ globalPerMin: 300, uploadsPerMin: 10, loginsPerMin: 20, analysisRunsPerMin: 10 });
+    // M2 added the analysis-run limit and M3 the chat limit; every default is still asserted.
+    expect(config.rateLimit).toEqual({ globalPerMin: 300, uploadsPerMin: 10, loginsPerMin: 20, analysisRunsPerMin: 10, chatPerMin: 20 });
     expect(config.llm).toEqual({ provider: 'mock', model: 'mock-rules-v1' });
   });
 

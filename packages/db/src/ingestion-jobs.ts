@@ -1,0 +1,172 @@
+import { open, rm } from 'node:fs/promises';
+import { AppError, type IngestionJobDto } from '@cie/contracts';
+import type { IngestionLimits } from '@cie/ingestion';
+import type { PrismaClient } from '@prisma/client';
+import { isUniqueViolation } from './client';
+import { runIngestionBatch, sanitizeFileName } from './ingestion-service';
+
+export const INGESTION_TOPIC = 'ingestion.process';
+/** Backpressure: at most this many queued or running jobs per organization. */
+export const MAX_PENDING_INGESTION_JOBS = 5;
+const MAX_ATTEMPTS = 3;
+
+/** The stored upload is gone (storage cleaned or not shared with this worker): retrying cannot help. */
+class UploadMissingError extends Error {
+  constructor() {
+    super('The stored upload could not be opened.');
+    this.name = 'UploadMissingError';
+  }
+}
+
+
+const toDto = (j: { id: string; status: string; fileName: string | null; byteSize: bigint; sha256: string; batchId: string | null; errorCode: string | null; attempts: number; createdAt: Date; finishedAt: Date | null }): IngestionJobDto => ({
+  id: j.id,
+  status: j.status as IngestionJobDto['status'],
+  fileName: j.fileName,
+  byteSize: Number(j.byteSize),
+  sha256: j.sha256,
+  batchId: j.batchId,
+  errorCode: j.errorCode,
+  attempts: j.attempts,
+  createdAt: j.createdAt.toISOString(),
+  finishedAt: j.finishedAt?.toISOString() ?? null,
+});
+
+/**
+ * Records a stored upload as a queued job and announces it, in one transaction. Refused with 429
+ * when the organization already has MAX_PENDING_INGESTION_JOBS queued or running (backpressure;
+ * counted under a per-organization lock so concurrent requests cannot exceed it). The same
+ * Idempotency-Key returns the existing job.
+ */
+export async function createIngestionJob(
+  prisma: PrismaClient,
+  input: { organizationId: string; userId: string; fileName: string | null; byteSize: number; sha256: string; storagePath: string; idempotencyKey: string | null; traceparent?: string | null },
+): Promise<{ job: IngestionJobDto; replayed: boolean }> {
+  if (input.idempotencyKey) {
+    const existing = await prisma.ingestionJob.findUnique({ where: { organizationId_idempotencyKey: { organizationId: input.organizationId, idempotencyKey: input.idempotencyKey } } });
+    if (existing) {
+      if (existing.sha256 !== input.sha256) throw new AppError('idempotency_key_reused', 'This Idempotency-Key was already used for a different file.', { jobId: existing.id });
+      return { job: toDto(existing), replayed: true };
+    }
+  }
+  try {
+    const job = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cie:ingestion-jobs:${input.organizationId}`}))`;
+      const pending = await tx.ingestionJob.count({ where: { organizationId: input.organizationId, status: { in: ['queued', 'running'] } } });
+      if (pending >= MAX_PENDING_INGESTION_JOBS) throw new AppError('rate_limited', `At most ${MAX_PENDING_INGESTION_JOBS} uploads can wait for processing at once. Try again when one finishes.`, { pending });
+      const j = await tx.ingestionJob.create({
+        data: { organizationId: input.organizationId, userId: input.userId, status: 'queued', fileName: sanitizeFileName(input.fileName), byteSize: BigInt(input.byteSize), sha256: input.sha256, storagePath: input.storagePath, idempotencyKey: input.idempotencyKey },
+      });
+      await tx.outboxEvent.create({ data: { organizationId: input.organizationId, topic: INGESTION_TOPIC, payload: { jobId: j.id, ...(input.traceparent ? { traceparent: input.traceparent } : {}) } } });
+      return j;
+    });
+    return { job: toDto(job), replayed: false };
+  } catch (error) {
+    if (isUniqueViolation(error) && input.idempotencyKey) return createIngestionJob(prisma, input);
+    throw error;
+  }
+}
+
+export async function getIngestionJob(prisma: PrismaClient, organizationId: string, id: string): Promise<IngestionJobDto | null> {
+  const j = await prisma.ingestionJob.findFirst({ where: { id, organizationId } });
+  return j ? toDto(j) : null;
+}
+
+/**
+ * Ingests a stored upload from disk with the normal ingestion service (streaming, bounded memory),
+ * using the job id as the batch's idempotency key so a retry after a crash resumes the same batch.
+ * The claim is compare-and-set, so a duplicate queue message does nothing. The stored file is
+ * removed once the job is finished either way.
+ */
+export async function runIngestionJob(
+  prisma: PrismaClient,
+  organizationId: string,
+  jobId: string,
+  limits: IngestionLimits,
+  options: { heartbeatMs?: number; leaseMs?: number } = {},
+): Promise<'completed' | 'failed' | 'retry' | 'skipped'> {
+  const claimed = await prisma.ingestionJob.updateMany({ where: { id: jobId, organizationId, status: 'queued' }, data: { status: 'running', attempts: { increment: 1 } } });
+  if (claimed.count !== 1) return 'skipped';
+  const job = await prisma.ingestionJob.findFirstOrThrow({ where: { id: jobId, organizationId } });
+  // A heartbeat keeps updated_at fresh so the reconciler can tell a long upload from a lost worker.
+  const heartbeat = setInterval(() => {
+    prisma.ingestionJob.updateMany({ where: { id: job.id, status: 'running' }, data: { status: 'running' } }).catch(() => undefined);
+  }, options.heartbeatMs ?? 5_000);
+  heartbeat.unref();
+  try {
+    // No uploader left (deleted user) means nobody is accountable for the file: fail closed.
+    if (!job.userId) throw new AppError('forbidden', 'The uploader no longer exists.');
+    // Opened explicitly: a stream that fails to open emits 'error' before anything listens, which
+    // crashed the worker process. Read errors after this still reach the reader through iteration.
+    const file = await open(job.storagePath, 'r').catch(() => {
+      throw new UploadMissingError();
+    });
+    const source = file.createReadStream();
+    source.on('error', () => undefined);
+    const result = await runIngestionBatch(prisma, {
+      organizationId,
+      userId: job.userId,
+      fileName: job.fileName,
+      source,
+      limits,
+      idempotencyKey: `job:${job.id}`,
+      // Re-checked in every write transaction: an uploader whose access is revoked stops there.
+      guard: { userId: job.userId, permission: 'ingestion:create' },
+      ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
+    });
+    await prisma.ingestionJob.update({ where: { id: job.id }, data: { status: 'completed', batchId: result.batchId, finishedAt: new Date(), errorCode: null } });
+    await rm(job.storagePath, { force: true });
+    return 'completed';
+  } catch (error) {
+    const code = error instanceof AppError ? error.code : error instanceof UploadMissingError ? 'upload_missing' : 'internal_error';
+    // File problems (bad format, too large) will not improve on retry; infrastructure failures may.
+    const permanent = error instanceof UploadMissingError || (error instanceof AppError && ['invalid_file', 'unsupported_media_type', 'payload_too_large', 'idempotency_key_reused', 'forbidden', 'authorization_revoked'].includes(error.code));
+    const batch = await prisma.ingestionBatch.findUnique({ where: { organizationId_idempotencyKey: { organizationId, idempotencyKey: `job:${job.id}` } }, select: { id: true } });
+    if (permanent || job.attempts >= MAX_ATTEMPTS) {
+      await prisma.ingestionJob.update({ where: { id: job.id }, data: { status: 'failed', errorCode: code, batchId: batch?.id ?? null, finishedAt: new Date() } });
+      await rm(job.storagePath, { force: true });
+      return 'failed';
+    }
+    await prisma.$transaction([
+      prisma.ingestionJob.update({ where: { id: job.id }, data: { status: 'queued', errorCode: code } }),
+      prisma.outboxEvent.create({ data: { organizationId, topic: INGESTION_TOPIC, payload: { jobId: job.id }, availableAt: new Date(Date.now() + 2_000 * 2 ** job.attempts) } }),
+    ]);
+    return 'retry';
+  } finally {
+    clearInterval(heartbeat);
+  }
+}
+
+/**
+ * Recovery for the job queue: a running job whose heartbeat stopped (its worker died) is queued
+ * again, and a queued job with no pending announcement (a lost queue message) is announced again.
+ * Duplicate messages are harmless: the claim is compare-and-set and the batch is idempotent.
+ */
+export async function reconcileIngestionJobs(prisma: PrismaClient, options: { staleAfterMs: number }): Promise<{ requeued: number; reannounced: number }> {
+  const cutoff = new Date(Date.now() - options.staleAfterMs);
+  let requeued = 0;
+  let reannounced = 0;
+  const stale = await prisma.ingestionJob.findMany({ where: { status: 'running', updatedAt: { lt: cutoff } }, select: { id: true, organizationId: true }, take: 100 });
+  for (const j of stale) {
+    await prisma.$transaction(async (tx) => {
+      const moved = await tx.ingestionJob.updateMany({ where: { id: j.id, status: 'running', updatedAt: { lt: cutoff } }, data: { status: 'queued', errorCode: 'worker_lost' } });
+      if (moved.count !== 1) return;
+      await tx.outboxEvent.create({ data: { organizationId: j.organizationId, topic: INGESTION_TOPIC, payload: { jobId: j.id } } });
+      requeued++;
+    });
+  }
+  const orphans = await prisma.$queryRaw<Array<{ id: string; organization_id: string }>>`
+    SELECT j.id, j.organization_id FROM ingestion_jobs j
+    WHERE j.status = 'queued' AND j.updated_at < ${cutoff}
+      AND NOT EXISTS (SELECT 1 FROM outbox_events o WHERE o.topic = ${INGESTION_TOPIC} AND o.published_at IS NULL AND o.payload->>'jobId' = j.id::text)
+    LIMIT 100`;
+  for (const o of orphans) {
+    await prisma.$transaction(async (tx) => {
+      const touched = await tx.ingestionJob.updateMany({ where: { id: o.id, status: 'queued', updatedAt: { lt: cutoff } }, data: { status: 'queued' } });
+      if (touched.count !== 1) return;
+      await tx.outboxEvent.create({ data: { organizationId: o.organization_id, topic: INGESTION_TOPIC, payload: { jobId: o.id } } });
+      reannounced++;
+    });
+  }
+  return { requeued, reannounced };
+}

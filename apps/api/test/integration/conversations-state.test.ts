@@ -175,8 +175,8 @@ describe('fresh migration', () => {
   it('the test database was rebuilt from the committed migrations alone', async () => {
     const rows = await db().$queryRaw<Array<{ migration_name: string; finished_at: Date | null }>>`
       SELECT migration_name, finished_at FROM _prisma_migrations ORDER BY migration_name`;
-    // Remediation added three migrations (ingestion_recovery, segment_redaction_spans, received_fingerprint)
-    // and milestone 2 added analysis; the list is still exact.
+    // Remediation added three migrations (ingestion_recovery, segment_redaction_spans, received_fingerprint),
+    // milestone 2 added analysis and the Phase 3 audit added reliability; the list is still exact.
     expect(rows.map((r) => r.migration_name)).toEqual([
       '20261220000000_init',
       '20261220000100_agent_run_batch_tenant_fk',
@@ -184,6 +184,9 @@ describe('fresh migration', () => {
       '20261221000100_segment_redaction_spans',
       '20261222000000_received_fingerprint',
       '20261223000000_analysis',
+      '20261224000000_reliability',
+      '20261224000100_intelligence',
+      '20261224000200_llm_calls_outside_runs',
     ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);
   });

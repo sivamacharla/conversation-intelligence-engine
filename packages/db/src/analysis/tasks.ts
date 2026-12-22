@@ -1,5 +1,5 @@
-import { aggregate, type AggregateRecord, type ConversationMeta, type ConversationView, type DiscoveryOutcome, type ExtractionRecord } from '@cie/agents';
-import { ProviderError, type BudgetGate, type LlmCallRecord } from '@cie/providers';
+import { aggregate, EXTRACTION_VERSION, UNKNOWN_TOPIC, type AggregateRecord, type ConversationMeta, type ConversationView, type DiscoveryOutcome, type ExtractionRecord } from '@cie/agents';
+import { chargeFor, costOf, ProviderError, type BudgetGate, type LlmCallRecord, type PriceTable } from '@cie/providers';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { transitionRun } from '../transitions';
 import { RunConfig, TASK_TOPIC, type Stage } from './config';
@@ -71,7 +71,8 @@ export async function claimTask(
 /** Extends the lease. False means stop: the lease was taken over, or the run is no longer running. */
 export async function heartbeatTask(prisma: PrismaClient, task: ClaimedTask, workerId: string, leaseMs: number): Promise<boolean> {
   const [updated, run] = await Promise.all([
-    prisma.agentTask.updateMany({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId }, data: { leaseExpiresAt: new Date(Date.now() + leaseMs) } }),
+    // An expired lease is not renewed even if nobody has taken it yet: the reconciler may be about to (fail closed).
+    prisma.agentTask.updateMany({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId, leaseExpiresAt: { gt: new Date() } }, data: { leaseExpiresAt: new Date(Date.now() + leaseMs) } }),
     prisma.agentRun.findFirst({ where: { id: task.runId, organizationId: task.organizationId }, select: { status: true } }),
   ]);
   return updated.count === 1 && run?.status === 'running';
@@ -90,7 +91,7 @@ export async function completeTask(
 ): Promise<void> {
   await withTxRetry(prisma, async (tx) => {
     const run = await lockRun(tx, task.organizationId, task.runId);
-    const owned = await tx.agentTask.findFirst({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId }, select: { id: true } });
+    const owned = await tx.agentTask.findFirst({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId, leaseExpiresAt: { gt: new Date() } }, select: { id: true } });
     if (!owned) throw new LeaseLostError();
     if (!run || run.status !== 'running') throw new RunNotActiveError(run?.status ?? 'missing');
     const { output, next } = await write(tx);
@@ -110,7 +111,7 @@ export async function completeTask(
 export async function writeUnderLease<T>(prisma: PrismaClient, task: ClaimedTask, workerId: string, write: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   return withTxRetry(prisma, async (tx) => {
     const run = await lockRun(tx, task.organizationId, task.runId);
-    const owned = await tx.agentTask.findFirst({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId }, select: { id: true } });
+    const owned = await tx.agentTask.findFirst({ where: { id: task.id, organizationId: task.organizationId, status: 'running', leaseOwner: workerId, leaseExpiresAt: { gt: new Date() } }, select: { id: true } });
     if (!owned) throw new LeaseLostError();
     if (!run || run.status !== 'running') throw new RunNotActiveError(run?.status ?? 'missing');
     return write(tx);
@@ -204,7 +205,7 @@ export async function finalizeIfDone(tx: Prisma.TransactionClient, organizationI
   }));
   const conversationMeta: ConversationMeta[] = meta.map((m) => ({ conversationId: m.id, startedAt: m.startedAt.toISOString(), product: m.product, region: m.region }));
   const summary = {
-    ...aggregate(records, conversationMeta, taxonomy?.topics.map((t) => ({ key: t.key, label: t.label, description: t.description })) ?? []),
+    ...aggregate(records, conversationMeta, taxonomy?.topics.map((t) => ({ key: t.key, label: t.label, description: t.description })) ?? [], { population: config.conversationIds.length }),
     failed: config.conversationIds.length - extractions.length,
   };
   const ok = bad.length === 0 && summary.failed === 0;
@@ -263,24 +264,45 @@ export async function reconcileAnalysis(prisma: PrismaClient, options: { orphanA
 }
 
 /**
- * A run's budget, shared by every worker. Each call atomically holds one request and its worst-case
- * tokens (estimated input plus the output allowance) and is refused if that would pass a limit;
- * the hold is corrected to the reported usage afterwards.
+ * A run's budget, shared by every worker. Each call atomically holds one request and its worst case
+ * (estimated input plus output allowance, and their cost when priced) and is refused if that would
+ * pass a limit or if the run is no longer running (a cancelled run reserves nothing more). The hold
+ * is corrected to the charged usage once (see chargeFor in @cie/providers); settling twice changes
+ * nothing (E04). A cost limit without a price for the model refuses every call (fail closed).
  */
-export function dbBudgetGate(prisma: PrismaClient, run: { organizationId: string; runId: string; maxRequests: number; maxTokens: number }): BudgetGate {
+export function dbBudgetGate(
+  prisma: PrismaClient,
+  run: { organizationId: string; runId: string; maxRequests: number; maxTokens: number; maxCostUsd?: number; prices?: PriceTable },
+): BudgetGate {
+  const prices = run.prices ?? {};
+  const micros = (usd: number | null) => (usd === null ? 0 : Math.ceil(usd * 1_000_000));
+  const maxCostMicros = run.maxCostUsd === undefined ? null : Math.floor(run.maxCostUsd * 1_000_000);
   return {
-    async hold(_model, estimatedInput, maxOutput) {
-      const held = Math.max(0, Math.ceil(estimatedInput + maxOutput));
+    async hold(model, estimatedInput, maxOutput) {
+      const worst = { inputTokens: Math.max(0, Math.ceil(estimatedInput)), outputTokens: Math.max(0, Math.ceil(maxOutput)) };
+      const held = worst.inputTokens + worst.outputTokens;
+      const worstCost = costOf(prices, model, worst);
+      if (maxCostMicros !== null && worstCost === null) throw new ProviderError('budget_exceeded', { issues: ['no price configured for the model'] });
+      const heldCost = micros(worstCost);
       const updated = await prisma.$executeRaw`
-        UPDATE agent_runs SET llm_requests = llm_requests + 1, llm_tokens = llm_tokens + ${held}
-        WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid
-          AND llm_requests + 1 <= ${run.maxRequests} AND llm_tokens + ${held} <= ${run.maxTokens}`;
-      if (updated !== 1) throw new ProviderError('budget_exceeded');
+        UPDATE agent_runs SET llm_requests = llm_requests + 1, llm_tokens = llm_tokens + ${held}, llm_cost_micros = llm_cost_micros + ${heldCost}
+        WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid AND status = 'running'
+          AND llm_requests + 1 <= ${run.maxRequests} AND llm_tokens + ${held} <= ${run.maxTokens}
+          AND (${maxCostMicros}::bigint IS NULL OR llm_cost_micros + ${heldCost} <= ${maxCostMicros}::bigint)`;
+      if (updated !== 1) {
+        const current = await prisma.agentRun.findFirst({ where: { id: run.runId, organizationId: run.organizationId }, select: { status: true } });
+        throw new ProviderError(current?.status === 'running' ? 'budget_exceeded' : 'aborted');
+      }
+      let settled = false;
       return {
-        async settle(_settledModel, usage) {
-          const actual = usage ? usage.inputTokens + usage.outputTokens : 0;
+        async settle(settledModel, usage, failure) {
+          if (settled) return;
+          settled = true;
+          const charged = chargeFor(usage, failure, worst);
+          const tokens = charged.inputTokens + charged.outputTokens;
+          const cost = micros(costOf(prices, settledModel, charged));
           await prisma.$executeRaw`
-            UPDATE agent_runs SET llm_tokens = GREATEST(0, llm_tokens - ${held} + ${actual})
+            UPDATE agent_runs SET llm_tokens = GREATEST(0, llm_tokens - ${held} + ${tokens}), llm_cost_micros = GREATEST(0, llm_cost_micros - ${heldCost} + ${cost})
             WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid`;
         },
       };
@@ -288,16 +310,26 @@ export function dbBudgetGate(prisma: PrismaClient, run: { organizationId: string
   };
 }
 
-/** Collects provider-call metadata during a task and writes it in one insert. */
-export function llmCallRecorder(prisma: PrismaClient, task: Pick<ClaimedTask, 'organizationId' | 'runId' | 'id'>) {
+/**
+ * Collects provider-call metadata during a task and writes it in one insert. Telemetry never fails
+ * the task (that would redo paid work): a failed write is retried, and what still cannot be written
+ * is counted and reported instead of silently dropped. Budget counters are separate and exact.
+ */
+/** Buffers call records and writes them to the ledger; `runId`/`id` are null for calls outside analysis runs. */
+export function llmCallRecorder(prisma: PrismaClient, task: { organizationId: string; runId: string | null; id: string | null }, options: { prices?: PriceTable; attempts?: number; onLost?: (count: number) => void } = {}) {
   const pending: LlmCallRecord[] = [];
+  let lost = 0;
   return {
     record: (r: LlmCallRecord) => void pending.push(r),
-    async flush(): Promise<number> {
+    get lost() {
+      return lost;
+    },
+    async flush(): Promise<{ written: number; lost: number }> {
       const rows = pending.splice(0);
-      if (rows.length === 0) return 0;
-      await prisma.llmCall.createMany({
-        data: rows.map((r) => ({
+      if (rows.length === 0) return { written: 0, lost: 0 };
+      const data = rows.map((r) => {
+        const cost = costOf(options.prices ?? {}, r.model, r);
+        return {
           organizationId: task.organizationId,
           runId: task.runId,
           taskId: task.id,
@@ -310,9 +342,21 @@ export function llmCallRecorder(prisma: PrismaClient, task: Pick<ClaimedTask, 'o
           outputTokens: r.outputTokens,
           estimatedUsage: r.estimatedUsage,
           latencyMs: r.latencyMs,
-        })),
+          costMicros: cost === null ? null : BigInt(Math.ceil(cost * 1_000_000)),
+        };
       });
-      return rows.length;
+      const attempts = Math.max(1, options.attempts ?? 3);
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          await prisma.llmCall.createMany({ data });
+          return { written: rows.length, lost: 0 };
+        } catch {
+          if (attempt < attempts) await new Promise((r) => setTimeout(r, 100 * 2 ** attempt));
+        }
+      }
+      lost += rows.length;
+      options.onLost?.(rows.length);
+      return { written: 0, lost: rows.length };
     },
   };
 }
@@ -391,10 +435,11 @@ export async function writeExtractions(tx: Prisma.TransactionClient, task: Claim
       runId: task.runId,
       conversationId: r.conversationId,
       taxonomyVersionId,
-      schemaVersion: 'extraction.v1',
+      schemaVersion: EXTRACTION_VERSION,
       status: r.status,
       fields,
       confidence: r.confidence,
+      modelConfidence: r.modelConfidence,
       support: r.support,
       rounds: r.rounds,
       modelCalls: r.modelCalls,
@@ -403,9 +448,17 @@ export async function writeExtractions(tx: Prisma.TransactionClient, task: Claim
     for (const [field, f] of Object.entries(r.fields)) {
       for (const e of f.evidence) evidence.push({ organizationId: task.organizationId, extractionId: id, conversationId: r.conversationId, segmentId: e.segmentId, field, start: e.start, end: e.end, quote: e.quote.slice(0, 1500) });
     }
+    // A conversation with no quotable topic is filed under "unclassified" (not a claim: no evidence),
+    // so topic counts add up to the conversations analysed and the explorer can list it.
+    const unclassifiedId = topics.get(UNKNOWN_TOPIC);
+    if (r.topics.length === 0 && unclassifiedId) {
+      assignments.push({ organizationId: task.organizationId, extractionId: id, conversationId: r.conversationId, topicId: unclassifiedId, rank: 0, confidence: 0, review: 'accepted', reasons: ['no_quotable_topic'] });
+    }
     r.topics.forEach((t, rank) => {
       const topicId = topics.get(t.key);
-      if (topicId) assignments.push({ organizationId: task.organizationId, extractionId: id, conversationId: r.conversationId, topicId, rank, confidence: t.confidence });
+      if (!topicId) return;
+      assignments.push({ organizationId: task.organizationId, extractionId: id, conversationId: r.conversationId, topicId, rank, confidence: t.confidence, review: t.review, reasons: t.reasons });
+      for (const e of t.evidence) evidence.push({ organizationId: task.organizationId, extractionId: id, conversationId: r.conversationId, segmentId: e.segmentId, field: 'topic', topicKey: t.key, start: e.start, end: e.end, quote: e.quote.slice(0, 1500) });
     });
   }
   await tx.extraction.createMany({ data: extractions });

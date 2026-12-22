@@ -1,15 +1,21 @@
 export { criticAgent, CRITIC_VERSION, CriticInput, type CriticReason, type Verdicts } from './agents/critic';
 export { DISCOVERY_CHARS_PER_CONVERSATION, DISCOVERY_VERSION, discoveryAgent, DiscoveryInput, discoveryView, mergeProposals, type DiscoveryResult, type ProposedTopic } from './agents/discovery';
-export { EXTRACTION_VERSION, extractionAgent, ExtractionInput, type ExtractionDraft, type FieldResult, type FieldReview } from './agents/extraction';
-export { aggregate, type AggregateRecord, type AnalysisSummary, type ConversationMeta, type TopicSummary } from './aggregate';
-export { extractWithCritic, type ExtractionRecord } from './loop';
+export { EXTRACTION_VERSION, extractionAgent, ExtractionInput, type ExtractionDraft, type FieldResult, type FieldReview, type TopicClaim } from './agents/extraction';
+export { aggregate, MIN_TREND_WINDOW_MS, type AggregateRecord, type AnalysisSummary, type ConversationMeta, type TopicSummary } from './aggregate';
+export { extractWithCritic, primaryTopic, type ExtractionRecord, type TopicAssignment } from './loop';
 export { mockHandlers } from './mock/handlers';
+export { promptRegistry, type PromptVersion } from './registry-info';
+export { ACTION_PLAN_VERSION, ActionPlan, actionPlannerAgent, PlannerInsight, validateProposal, type ValidatedProposal } from './actions';
+export { CHAT_ANSWER_VERSION, CHAT_PLAN_VERSION, ChatAnswer, ChatPlan, composerAgent, MAX_TOOL_CALLS, plannerAgent, type PlannedCall } from './chat/agents';
+export { answerQuestion, DECLINED_ANSWER, groundedAnswer, type ChatOutcome, type ChatStatus } from './chat/pipeline';
+export { CHAT_DIMENSIONS, CHAT_FIELDS, CHAT_METRICS, TOOL_DESCRIPTIONS, TOOL_NAMES, ToolArgs, type ChatToolBackend, type EvidenceItem, type Fact, type ToolName, type ToolResult } from './chat/tools';
+export { checkAnswer, type AnswerCheck } from './chat/verify';
 export { buildMessages, serialiseData, UNTRUSTED_NOTICE } from './prompts';
 export { AgentInputError, repairNote, runAgent, type AgentContext, type AgentDefinition, type AgentOutcome } from './runtime/agent';
 export { AgentRegistry } from './runtime/registry';
 export { seededRandom, stratifiedSample, type StratumReport } from './sampling';
 export * from './schemas';
-export { checkEvidence, looksLikeInjection, sanitizeFreeText, type EvidenceCheck, type Problem } from './validators';
+export { checkEvidence, looksLikeInjection, normalizeForDetection, sanitizeFreeText, sliceGraphemes, suspectedInjectionSegmentIds, truncateSafely, type EvidenceCheck, type Problem } from './validators';
 export { analyzeConversations, discoverTaxonomy, DISCOVERY_CHUNK, EXTRACTION_MAX_CHARS, fitConversation, mapLimit, proposeTaxonomy, stratumOf, type AnalysisOptions, type AnalysisResult, type DiscoveryOutcome } from './workflow';
 
 import { criticAgent } from './agents/critic';

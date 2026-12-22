@@ -24,6 +24,8 @@ export interface DiscoveryOutcome {
   topics: ProposedTopic[];
   taxonomy: TaxonomyTopic[];
   sampleIds: string[];
+  /** Sampled conversations left out because they had no customer or agent text. */
+  excludedFromSample: number;
   strata: StratumReport[];
   /** Share of sampled conversations cited as evidence by a kept topic. */
   sampleCoverage: number;
@@ -35,11 +37,13 @@ export async function proposeTaxonomy(sample: ConversationView[], strata: Stratu
   const maxTopics = options.maxTopics ?? 12;
   const results: DiscoveryResult[] = [];
   let calls = 0;
-  for (let i = 0; i < sample.length; i += DISCOVERY_CHUNK) {
-    const chunk = sample.slice(i, i + DISCOVERY_CHUNK);
+  // Conversations with no customer or agent text (system-only, empty) cannot inform topics.
+  const usable = sample.map((c) => ({ c, view: discoveryView(c.segments) })).filter((x) => x.view.length > 0);
+  for (let i = 0; i < usable.length; i += DISCOVERY_CHUNK) {
+    const chunk = usable.slice(i, i + DISCOVERY_CHUNK);
     const outcome = await runAgent(
       discoveryAgent,
-      { conversations: chunk.map((c) => ({ id: c.id, product: c.product, region: c.region, segments: discoveryView(c.segments) })), maxTopics },
+      { conversations: chunk.map(({ c, view }) => ({ id: c.id, product: c.product, region: c.region, segments: view })), maxTopics },
       ctx,
     );
     calls += outcome.calls;
@@ -51,6 +55,7 @@ export async function proposeTaxonomy(sample: ConversationView[], strata: Stratu
     topics,
     taxonomy: [...topics.map(({ key, label, description }) => ({ key, label, description })), { key: UNKNOWN_TOPIC, label: 'Unclassified', description: 'Did not fit any topic in this taxonomy.' }],
     sampleIds: sample.map((c) => c.id),
+    excludedFromSample: sample.length - usable.length,
     strata,
     sampleCoverage: sample.length ? sample.filter((c) => covered.has(c.id)).length / sample.length : 0,
     modelCalls: calls,
@@ -137,5 +142,5 @@ export async function analyzeConversations(conversations: ConversationView[], ct
   });
   const extractions = records.filter((r): r is ExtractionRecord => r !== null);
   const meta: ConversationMeta[] = conversations.map((c) => ({ conversationId: c.id, startedAt: c.startedAt, product: c.product, region: c.region }));
-  return { discovery, taxonomy, extractions, failures, summary: aggregate(extractions, meta, taxonomy) };
+  return { discovery, taxonomy, extractions, failures, summary: aggregate(extractions, meta, taxonomy, { population: conversations.length }) };
 }

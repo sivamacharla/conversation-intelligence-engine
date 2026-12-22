@@ -91,19 +91,31 @@ describe('critic review', () => {
   const c = conversation('cr1', BILLING);
   const claim = { status: 'present' as const, value: 'x', evidence: [{ segmentId: c.segments[1]!.id, quote: 'charged' }] };
   const review = (verdicts: Array<{ field: 'intent' | 'issue' | 'urgency'; outcome: 'pass' | 'fail' | 'uncertain'; reason: string }>) =>
-    criticAgent.review({ conversation: c, claims: { intent: claim, issue: claim } }, { schemaVersion: 'critic.v1', verdicts: verdicts as never });
+    criticAgent.review({ conversation: c, claims: { intent: claim, issue: claim } }, { schemaVersion: 'critic.v2', verdicts: verdicts as never });
 
-  it('ignores verdicts on unclaimed fields and duplicates, downgrades an unjustified pass, fills missing verdicts', () => {
+  it('ignores verdicts on unclaimed fields, treats conflicting verdicts as uncertain, fills missing verdicts', () => {
+    // Phase 3 policy change: two different verdicts for one claim are a conflict, not first-wins.
     const { result, problems } = review([
       { field: 'urgency', outcome: 'fail', reason: 'too_vague' },
       { field: 'intent', outcome: 'pass', reason: 'too_vague' },
       { field: 'intent', outcome: 'fail', reason: 'contradicted_elsewhere' },
     ]);
-    expect(result).toEqual({ intent: { outcome: 'uncertain', reason: 'too_vague' }, issue: { outcome: 'uncertain', reason: 'no_verdict' } });
+    expect(result).toEqual({ intent: { outcome: 'uncertain', reason: 'conflicting_verdicts' }, issue: { outcome: 'uncertain', reason: 'no_verdict' } });
     expect(problems).toEqual([
       { code: 'verdict_for_unclaimed_field', path: 'verdicts.0', severity: 'warning' },
-      { code: 'duplicate_verdict', path: 'verdicts.2', severity: 'warning' },
+      { code: 'conflicting_verdicts', path: 'verdicts.2', severity: 'warning' },
     ]);
+  });
+
+  it('an identical repeated verdict is a harmless duplicate; a pass and a fail for one claim never pass', () => {
+    const dup = review([
+      { field: 'intent', outcome: 'pass', reason: 'supported' },
+      { field: 'intent', outcome: 'pass', reason: 'supported' },
+      { field: 'issue', outcome: 'pass', reason: 'supported' },
+      { field: 'issue', outcome: 'fail', reason: 'quote_does_not_support_value' },
+    ]);
+    expect(dup.result).toEqual({ intent: { outcome: 'pass', reason: 'supported' }, issue: { outcome: 'uncertain', reason: 'conflicting_verdicts' } });
+    expect(dup.problems.map((p) => p.code)).toEqual(['duplicate_verdict', 'conflicting_verdicts']);
   });
 
   it('keeps a justified pass and a fail as given', () => {
@@ -134,7 +146,7 @@ describe('extraction review details', () => {
   const at = seg.text.indexOf('charged twice');
   const exact = { segmentId: seg.id, start: at, end: at + 13, quote: 'charged twice' };
   const output = (o: Partial<ExtractionOutput>): ExtractionOutput => ({
-    schemaVersion: 'extraction.v1',
+    schemaVersion: 'extraction.v2',
     intent: { status: 'not_mentioned' },
     product: { status: 'not_mentioned' },
     issue: { status: 'not_mentioned' },
@@ -152,12 +164,15 @@ describe('extraction review details', () => {
       { conversation: c, taxonomy: TAXONOMY, feedback: [] },
       output({
         issue: { status: 'present', value: 'Charged twice', evidence: [exact, exact, { ...exact, start: 0, end: 1 }] },
-        topics: [{ key: 'late_fee', confidence: 0.3 }, { key: 'billing_dispute', confidence: 0.9 }, { key: 'late_fee', confidence: 0.8 }],
+        topics: [{ key: 'late_fee', confidence: 0.3, evidence: [exact] }, { key: 'billing_dispute', confidence: 0.9, evidence: [exact] }, { key: 'late_fee', confidence: 0.8, evidence: [exact] }],
       }),
     );
     expect(result.fields.issue.evidence).toEqual([exact]);
     expect(result.reanchoredEvidence).toBe(1);
-    expect(result.topics).toEqual([{ key: 'late_fee', confidence: 0.3 }, { key: 'billing_dispute', confidence: 0.9 }]);
+    expect(result.topics).toEqual([
+      { key: 'late_fee', confidence: 0.3, evidence: [exact], suspect: false },
+      { key: 'billing_dispute', confidence: 0.9, evidence: [exact], suspect: false },
+    ]);
   });
 
   it('a value that sanitises to nothing is rejected', () => {
@@ -197,7 +212,9 @@ describe('generator-critic loop bookkeeping', () => {
     const record = await extractWithCritic(conversation('lb2', [['agent', 'Hello?'], ['customer', 'Hmm.']]), TAXONOMY, ctx);
     expect(record.modelCalls).toBe(1);
     expect(record.support).toBe(1);
-    expect(record.topics).toEqual([{ key: UNKNOWN_TOPIC, confidence: 0 }]);
+    // v2: no quotable topic means no topic (unclassified), flagged as such.
+    expect(record.topics).toEqual([]);
+    expect(record.flags).toContain('unclassified');
   });
 });
 

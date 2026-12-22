@@ -28,7 +28,7 @@ import {
   type ClaimedTask,
   type PrismaClient,
 } from '@cie/db';
-import { ProviderError, withBudget, withInstrumentation, withRetries, type LlmProvider, type ProviderErrorKind } from '@cie/providers';
+import { ProviderError, withBudget, withInstrumentation, withRetries, type LlmProvider, type PriceTable, type ProviderErrorKind } from '@cie/providers';
 import type { Logger } from 'pino';
 import type { TaskJob } from './queue';
 
@@ -43,6 +43,8 @@ export interface RunnerDeps {
   llmTimeoutMs: number;
   llmMaxAttempts: number;
   extractionConcurrency: number;
+  /** Model prices; cost is tracked (and cost limits enforced) only for priced models. */
+  prices?: PriceTable;
   /** Aborted when the worker is shutting down. */
   shutdown: AbortSignal;
   /** Test hook: called after the stage's model work, before its results are committed. */
@@ -100,8 +102,15 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
       .catch(() => undefined);
   }, deps.heartbeatMs);
 
-  const recorder = llmCallRecorder(prisma, task);
-  const gate = dbBudgetGate(prisma, { organizationId: task.organizationId, runId: task.runId, maxRequests: task.config.budget.maxRequests, maxTokens: task.config.budget.maxTokens });
+  const recorder = llmCallRecorder(prisma, task, { prices: deps.prices, onLost: (count) => log.warn({ count }, 'provider call metadata could not be stored') });
+  const gate = dbBudgetGate(prisma, {
+    organizationId: task.organizationId,
+    runId: task.runId,
+    maxRequests: task.config.budget.maxRequests,
+    maxTokens: task.config.budget.maxTokens,
+    maxCostUsd: task.config.budget.maxCostUsd,
+    prices: deps.prices,
+  });
   const provider = withRetries(withBudget(withInstrumentation(deps.provider, recorder.record), gate), {
     maxAttempts: deps.llmMaxAttempts,
     onRetry: (info) => log.warn({ purpose: info.purpose, kind: info.kind, delayMs: info.delayMs }, 'provider call retried'),
@@ -113,7 +122,7 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
     if (task.stage === 'extract') return finish(await runExtraction(deps, task, ctx, recorder), log);
     return finish(await failed(failTask(prisma, task, workerId, { retryable: false, code: 'unknown_stage', message: 'The task stage is not known to this worker.' })), log);
   } catch (error) {
-    await recorder.flush().catch(() => undefined);
+    await recorder.flush();
     if (error instanceof LeaseLostError) return finish('lease_lost', log);
     if (error instanceof RunNotActiveError || stopReason === 'run') {
       // The heartbeat stops a task when its run stopped or its lease was taken over.
@@ -158,7 +167,7 @@ async function runDiscovery(deps: RunnerDeps, task: ClaimedTask, ctx: AgentConte
   await deps.beforeCommit?.(task);
   await completeTask(prisma, task, workerId, async (tx) => {
     const { taxonomyVersionId, next } = await writeDiscovery(tx, task, outcome);
-    return { output: { taxonomyVersionId, topics: outcome.taxonomy.length, sampleSize: outcome.sampleIds.length, sampleCoverage: outcome.sampleCoverage, modelCalls: outcome.modelCalls }, next };
+    return { output: { taxonomyVersionId, topics: outcome.taxonomy.length, sampleSize: outcome.sampleIds.length, excludedFromSample: outcome.excludedFromSample, sampleCoverage: outcome.sampleCoverage, modelCalls: outcome.modelCalls, telemetryLost: recorder.lost }, next };
   });
   return 'succeeded';
 }
@@ -199,7 +208,7 @@ async function runExtraction(deps: RunnerDeps, task: ClaimedTask, ctx: AgentCont
   await recorder.flush();
   if (ctx.signal?.aborted) throw new Error('aborted');
   const extracted = records.filter((r): r is ExtractionRecord => r !== null);
-  const output = { extracted: extracted.length, alreadyExtracted: done.size, failed: failures };
+  const output = { extracted: extracted.length, alreadyExtracted: done.size, failed: failures, telemetryLost: recorder.lost };
   await deps.beforeCommit?.(task);
   const pendingError = taskError as ProviderError | null;
   if (pendingError) {

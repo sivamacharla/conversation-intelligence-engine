@@ -1,3 +1,4 @@
+import { countBag } from '@cie/contracts';
 import type { FieldResult } from './agents/extraction';
 import type { ExtractionRecord } from './loop';
 import { UNKNOWN_TOPIC, type TaxonomyTopic } from './schemas';
@@ -21,26 +22,39 @@ export interface TopicSummary {
   resolution: Record<string, number>;
   firstHalf: number;
   secondHalf: number;
-  /** Deterministic: the topic's count at least doubled between the halves of the window, with at least 5 in the later half. */
+  /** Deterministic: the topic's count at least doubled between the halves of the window, with at least 5 in the later half. Never true without a trend window. */
   emerging: boolean;
 }
 
+/** Halves of a window shorter than this are not compared: identical or near-identical timestamps say nothing about change (E03). */
+export const MIN_TREND_WINDOW_MS = 24 * 3_600_000;
+
 export interface AnalysisSummary {
+  /** Conversations with a stored extraction. Topic shares use this denominator. */
   conversations: number;
+  /** Every conversation in scope, including those whose extraction failed. Coverage uses this denominator. */
+  population: number;
   accepted: number;
   needsReview: number;
   coverage: number;
   window: { from: string; to: string } | null;
+  /** The window spans at least a day and both halves have conversations. */
+  trendAvailable: boolean;
   topics: TopicSummary[];
 }
 
 /** What aggregation reads from an extraction (stored rows provide exactly this). */
-export type AggregateRecord = Pick<ExtractionRecord, 'conversationId' | 'status' | 'topics'> & {
+export type AggregateRecord = Pick<ExtractionRecord, 'conversationId' | 'status'> & {
+  topics: Array<Pick<ExtractionRecord['topics'][number], 'key' | 'confidence'>>;
   fields: Record<'sentiment' | 'resolution', Pick<FieldResult, 'status' | 'value' | 'review'>>;
 };
 
-/** Counts use each conversation's primary (first) topic, so shares add up to 1. */
-export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], taxonomy: TaxonomyTopic[]): AnalysisSummary {
+/**
+ * Counts use each conversation's primary (first) topic, so shares of analysed conversations add up
+ * to 1. Coverage is classified conversations over the whole population in scope: a failed
+ * extraction counts against it instead of quietly leaving the denominator.
+ */
+export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], taxonomy: TaxonomyTopic[], options: { population?: number } = {}): AnalysisSummary {
   const metaById = new Map(meta.map((m) => [m.conversationId, m]));
   const times = meta.map((m) => Date.parse(m.startedAt)).filter(Number.isFinite).sort((a, b) => a - b);
   const window = times.length ? { from: new Date(times[0]!).toISOString(), to: new Date(times.at(-1)!).toISOString() } : null;
@@ -48,6 +62,7 @@ export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], 
   const labels = new Map(taxonomy.map((t) => [t.key, t.label]));
   labels.set(UNKNOWN_TOPIC, labels.get(UNKNOWN_TOPIC) ?? 'Unclassified');
   const topics = new Map<string, TopicSummary>();
+  // Null-prototype bags: a value such as "constructor" or "__proto__" is an ordinary key (E01, E02).
   const bump = (bag: Record<string, number>, key: string | null | undefined) => {
     const k = key ?? 'unknown';
     bag[k] = (bag[k] ?? 0) + 1;
@@ -56,7 +71,7 @@ export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], 
     const key = r.topics[0]?.key ?? UNKNOWN_TOPIC;
     let t = topics.get(key);
     if (!t) {
-      t = { key, label: labels.get(key) ?? key, conversations: 0, share: 0, needsReview: 0, byProduct: {}, byRegion: {}, sentiment: {}, resolution: {}, firstHalf: 0, secondHalf: 0, emerging: false };
+      t = { key, label: labels.get(key) ?? key, conversations: 0, share: 0, needsReview: 0, byProduct: countBag(), byRegion: countBag(), sentiment: countBag(), resolution: countBag(), firstHalf: 0, secondHalf: 0, emerging: false };
       topics.set(key, t);
     }
     const m = metaById.get(r.conversationId);
@@ -75,17 +90,22 @@ export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], 
     }
   }
   const total = records.length;
+  const span = times.length ? times.at(-1)! - times[0]! : 0;
+  const trendAvailable = span >= MIN_TREND_WINDOW_MS && times.some((x) => x < midpoint) && times.some((x) => x >= midpoint);
   for (const t of topics.values()) {
     t.share = total ? t.conversations / total : 0;
-    t.emerging = t.key !== UNKNOWN_TOPIC && t.secondHalf >= 5 && t.secondHalf >= 2 * Math.max(1, t.firstHalf);
+    t.emerging = trendAvailable && t.key !== UNKNOWN_TOPIC && t.secondHalf >= 5 && t.secondHalf >= 2 * Math.max(1, t.firstHalf);
   }
   const classified = records.filter((r) => (r.topics[0]?.key ?? UNKNOWN_TOPIC) !== UNKNOWN_TOPIC).length;
+  const population = Math.max(options.population ?? meta.length, total);
   return {
     conversations: total,
+    population,
     accepted: records.filter((r) => r.status === 'accepted').length,
     needsReview: records.filter((r) => r.status === 'needs_review').length,
-    coverage: total ? classified / total : 0,
+    coverage: population ? classified / population : 0,
     window,
+    trendAvailable,
     topics: [...topics.values()].sort((a, b) => b.conversations - a.conversations || a.key.localeCompare(b.key)),
   };
 }

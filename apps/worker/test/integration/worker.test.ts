@@ -304,6 +304,8 @@ describe('M2 adversarial: concurrency on the shared database', () => {
   it('the shared budget holds under concurrent requests from many workers', async () => {
     await ingestSynthetic(harbor, 5, 122);
     const runId = await createRun(harbor, { scope: { latest: 5 }, options: { sampleSize: 5 }, budget: { maxRequests: 5, maxTokens: 1_000_000 } });
+    // Holds are taken by running tasks, so the run is running (a stopped run reserves nothing; see reliability tests).
+    await db().agentRun.update({ where: { id: runId }, data: { status: 'running' } });
     const gates = Array.from({ length: 4 }, () => dbBudgetGate(db(), { organizationId: harbor.organizationId, runId, maxRequests: 5, maxTokens: 1_000_000 }));
     const results = await Promise.allSettled(Array.from({ length: 24 }, (_, i) => gates[i % 4]!.hold('m', 100, 100)));
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(5);

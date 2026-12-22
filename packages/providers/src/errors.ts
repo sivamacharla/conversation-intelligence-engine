@@ -1,3 +1,5 @@
+import type { Usage } from './types';
+
 /**
  * Normalised provider failures. Messages are fixed strings: a provider's response body (which can
  * quote the prompt) and request headers (which carry credentials) are never copied into an error.
@@ -34,7 +36,8 @@ const MESSAGES: Record<ProviderErrorKind, string> = {
 export class ProviderError extends Error {
   constructor(
     readonly kind: ProviderErrorKind,
-    readonly details: { status?: number; retryAfterMs?: number; provider?: string; issues?: string[] } = {},
+    /** usage: what the provider reported for a request that was processed but then failed (for example truncated output). */
+    readonly details: { status?: number; retryAfterMs?: number; provider?: string; issues?: string[]; usage?: Usage } = {},
   ) {
     super(MESSAGES[kind]);
     this.name = 'ProviderError';

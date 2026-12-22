@@ -48,8 +48,21 @@ export function withInstrumentation(provider: LlmProvider, onCall: (record: LlmC
           return result;
         } catch (error) {
           const kind = error instanceof ProviderError ? error.kind : 'internal';
+          // A processed-then-failed request (for example truncated output) still used tokens.
+          const usage = error instanceof ProviderError ? error.details.usage : undefined;
           span.setStatus({ code: SpanStatusCode.ERROR, message: kind });
-          onCall({ purpose: request.purpose, provider: provider.name, model: provider.model, status: 'failed', errorKind: kind, inputTokens: 0, outputTokens: 0, estimatedUsage: true, latencyMs: Math.round(performance.now() - started), attempts: 1 });
+          onCall({
+            purpose: request.purpose,
+            provider: provider.name,
+            model: provider.model,
+            status: 'failed',
+            errorKind: kind,
+            inputTokens: usage?.inputTokens ?? 0,
+            outputTokens: usage?.outputTokens ?? 0,
+            estimatedUsage: usage?.estimated ?? true,
+            latencyMs: Math.round(performance.now() - started),
+            attempts: 1,
+          });
           throw error;
         } finally {
           span.end();

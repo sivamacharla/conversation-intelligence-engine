@@ -1,11 +1,12 @@
 import { createPrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
-import { createLogger } from '@cie/observability';
+import { createLogger, initTracing } from '@cie/observability';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 
 async function main() {
   const config = loadConfig();
+  const tracing = initTracing({ serviceName: 'cie-api', endpoint: config.otelEndpoint });
   const logger = createLogger({ name: 'cie-api', level: config.logLevel, scrub: scrubPii });
   // Only a fixed category, the engine target and an allowlisted SQLSTATE are logged (N10).
   const prisma = createPrismaClient(config.databaseUrl, (level, category, target, sqlState) =>
@@ -19,6 +20,7 @@ async function main() {
     closing = true;
     logger.info({ signal }, 'shutting down');
     await app.close();
+    await tracing.shutdown();
     await prisma.$disconnect();
     process.exit(0);
   };
@@ -27,7 +29,7 @@ async function main() {
 
   await app.listen({ host: config.host, port: config.port });
   logger.info(
-    { host: config.host, port: config.port, demoLogin: config.demoLoginEnabled, llmProvider: config.llmProvider },
+    { host: config.host, port: config.port, demoLogin: config.demoLoginEnabled, llmProvider: config.llmProvider, tracing: tracing.enabled },
     'api listening',
   );
 }

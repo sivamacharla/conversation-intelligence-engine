@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { errorFromStatus, ProviderError } from './errors';
 import { abortKind, parseStructured, timeoutSignal } from './json';
-import { estimateTokens, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
+import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
 
 export interface OpenAIConfig {
   apiKey: string;
@@ -33,6 +33,7 @@ export class OpenAIProvider implements LlmProvider {
   }
 
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    if (request.signal?.aborted) throw new ProviderError('aborted', { provider: 'openai' });
     const started = performance.now();
     const signal = timeoutSignal(request.timeoutMs, request.signal);
     let res: Response;
@@ -66,16 +67,25 @@ export class OpenAIProvider implements LlmProvider {
       throw new ProviderError('invalid_output', { provider: 'openai', issues: ['response body is not JSON'] });
     }
     const choice = body.choices?.[0];
-    if (choice?.message?.refusal) throw new ProviderError('invalid_output', { provider: 'openai', issues: ['model refused'] });
-    if (choice?.finish_reason === 'length') throw new ProviderError('invalid_output', { provider: 'openai', issues: ['output truncated'] });
     const text = choice?.message?.content ?? '';
-    const output = parseStructured(text, request.schema, 'openai');
-    const reported = body.usage?.prompt_tokens !== undefined && body.usage.completion_tokens !== undefined;
+    // Reported counts are used only when they are sane; otherwise a conservative estimate (E05).
+    const usage = normalizeUsage(
+      body.usage ? { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens, estimated: false } : null,
+      { inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')), outputTokens: request.maxOutputTokens },
+    );
+    // The request was processed: failures from here on carry its usage, so the budget charges it.
+    if (choice?.message?.refusal) throw new ProviderError('invalid_output', { provider: 'openai', issues: ['model refused'], usage });
+    if (choice?.finish_reason === 'length') throw new ProviderError('invalid_output', { provider: 'openai', issues: ['output truncated'], usage });
+    let output: T;
+    try {
+      output = parseStructured(text, request.schema, 'openai');
+    } catch (error) {
+      if (error instanceof ProviderError) throw new ProviderError(error.kind, { ...error.details, usage });
+      throw error;
+    }
     return {
       output,
-      usage: reported
-        ? { inputTokens: body.usage!.prompt_tokens!, outputTokens: body.usage!.completion_tokens!, estimated: false }
-        : { inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')), outputTokens: estimateTokens(text), estimated: true },
+      usage,
       provider: 'openai',
       model: this.model,
       latencyMs: Math.round(performance.now() - started),

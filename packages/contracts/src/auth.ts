@@ -14,6 +14,12 @@ export const PERMISSIONS = {
   'analysis:read': ['admin', 'analyst', 'approver', 'viewer'],
   /** Replay dead-lettered tasks. */
   'analysis:admin': ['admin'],
+  /** Ask the read-only, evidence-backed chat about this organization's data. */
+  'chat:use': ['admin', 'analyst', 'approver', 'viewer'],
+  /** Turn analytics into insights and ask the planner for an action proposal. */
+  'actions:propose': ['admin', 'analyst'],
+  /** Approve, reject, cancel or retry a proposed action. Approvers decide; analysts only propose. */
+  'actions:approve': ['admin', 'approver'],
 } as const satisfies Record<string, readonly Role[]>;
 export type Permission = keyof typeof PERMISSIONS;
 
