@@ -1,15 +1,21 @@
 # Conversation Intelligence Engine
 
-An open-source TypeScript system that turns customer-conversation transcripts into evidence-backed
-intelligence. Milestone 1 (secure ingestion of CSV/JSONL transcripts with PII masking, deduplication,
-tenant isolation and a conversation explorer) and milestone 2 (a custom agent runtime that discovers
-topics and extracts evidence-backed facts, run by a durable Redis/BullMQ worker) are built.
-Milestone 3 (exact analytics, evidence-backed chat, human-approved actions and feedback) is
-built and in review; production readiness is milestone 4
-(see [docs/PLAN.md](docs/PLAN.md)).
+An open-source TypeScript system that turns customer conversations into intelligence you can check:
+every extracted fact has an exact quote, every number has a denominator, and every sentence in a chat
+answer is written by code from query results, not by a model.
+
+It covers the whole path: transcripts or recordings in, personal data masked before storage, topics
+and facts extracted by a small custom agent runtime, statistics in SQL, questions answered with
+sources, and follow-up actions that only a person can approve. It runs on durable workers that
+survive kills and restarts, with spending limits that cannot be passed.
+
+**Start here:** the [five-minute demo](docs/DEMO.md), the [architecture](docs/ARCHITECTURE.md#the-system-at-a-glance),
+the [evaluation](docs/evaluation/RESULTS.md) and [what is not ready](docs/READINESS.md).
 
 > **Independent portfolio project.** It is not made by, endorsed by, or connected to any company.
-> Every transcript, person, phone number and company in this repository is synthetic.
+> Every transcript, person, phone number and company in this repository is synthetic. The default
+> "model" is a set of deterministic keyword rules; no real model has been measured, and the evaluation
+> labels have not been reviewed by a person.
 
 What is real today is listed in [docs/STATUS.md](docs/STATUS.md), with the commands that verified it.
 
@@ -47,20 +53,42 @@ What is real today is listed in [docs/STATUS.md](docs/STATUS.md), with the comma
   denominator and 95% interval; groups below a minimum support are not compared; differences are
   tested for significance, with warnings for unequal group sizes and Simpson's paradox. Facts,
   critic-verified claims and unverified classifications are labelled apart.
-- **Chat that cites its data.** Questions are answered with five read-only, typed tools over fixed SQL
-  (no model-written SQL). Every number in an answer must match a figure the tools returned and every
-  citation must point to a real result or transcript quote; otherwise the answer says so.
+- **Chat that cannot make up a sentence.** Questions are answered with five read-only, typed tools over
+  fixed SQL. The model only points at results; code decides what they support and writes each
+  sentence with its subject, period, counts and source. Asked for a cause, it says the data shows none.
 - **Actions need a person.** An agent proposes a follow-up (mock ticket, internal task or coaching note);
   code validates it (no money, no instruction-like text); only an approver can approve; the worker runs
   it once; every step is in an append-only audit trail.
 - **Feedback and versions.** Feedback on fields, insights and answers is stored with the prompt and model
   version that produced them; quality per version is reported. Nothing retrains automatically.
 - **Operations.** Measured model calls, tokens, cost, latency, task throughput and queue depth; optional
-  OpenTelemetry traces from the API through the queue into the worker; large uploads can go through
-  the worker (`POST /v1/ingestion/jobs`).
+  OpenTelemetry traces from the API through the queue into the worker; large uploads run in the
+  worker, with progress and cancellation.
+- **Recovery for every kind of work (milestone 4).** Analysis, uploads, recordings and actions are all
+  leased, fenced, limited in attempts and announced again when a message is lost. Tested by stopping
+  the process between the steps, by killing real workers, and by restarting Redis and PostgreSQL mid-run.
+- **Spending limits.** A paid call needs a price, daily and monthly limits set by an administrator, and
+  room in the run's budget. Its worst case is reserved in the database before it is sent.
+- **Recordings.** WAV and MP3 through a transcription interface: a marked mock by default, a paid
+  adapter only when switched on.
+- **Accounts and data rights.** Invitations, roles, account locking, audit trail, retention, export, and
+  deletion that also removes quotes from old answers.
 - **Seeded synthetic data.** A deterministic generator produces 100/1,000/10,000-row datasets with
   ground-truth labels and planted edge cases (prompt injection, noise, multilingual text, duplicates,
   invalid rows, and a planted billing trend).
+
+## Measured
+
+| | |
+| --- | --- |
+| Unsupported statements accepted in chat answers | 0 of 48 |
+| Extracted quotes that exist in the transcript | 100% on every set |
+| All labels right, development / held-out cases | 35.6% / 7.1% |
+| Topic right, development / held-out cases | 80.8% / 35.7% |
+
+The last two rows are the keyword rules, and the gap is the point of a held-out set: the rules do not
+generalise, while the safety properties do. Details: [evaluation](docs/evaluation/RESULTS.md),
+[benchmarks](docs/BENCHMARKS.md).
 
 ## Run it locally
 
@@ -84,6 +112,8 @@ start analysis runs (Analysis page), see Insights, ask questions (Ask) and propo
 **approver** decides on proposals (Actions), the **admin** also sees Operations, and the **viewer** can
 only read and ask. **Cedar Ridge** is a second tenant that cannot see Harborview's data.
 
+To run it as in production (HTTPS, passwords, containers), see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 To try larger files, run `pnpm fixtures:generate`. It writes the 100/1,000/10,000-row datasets to
 `fixtures/generated/`, which you can upload from the Ingestion page.
 
@@ -97,7 +127,10 @@ pnpm test:integration     # API + PostgreSQL, and the worker + PostgreSQL + Redi
 pnpm test:e2e             # Playwright against its own API, web server and throwaway database (CIE_E2E_BROWSER=msedge|chrome|chromium; default msedge, CI uses chromium)
 pnpm test:load            # opt-in load and timing checks; CIE_DB_RESTART_TEST=1 also restarts the local Postgres container
 pnpm eval:check           # mock evaluation on synthetic data; fails on broken invariants (report in eval-results/)
-pnpm eval:gold            # 33-case gold set (mock provider); precision/recall/F1, grounding, abstention; labels not yet human-reviewed
+pnpm eval:gold            # 73-case development set (mock provider); labels not human-reviewed
+pnpm eval:heldout         # 42 held-out cases, never used for tuning
+pnpm eval:report          # all sets, written to docs/evaluation
+pnpm benchmark:mock --size 1000      # throughput, latency, memory and recovery on synthetic data
 pnpm --filter @cie/agents mutation   # Stryker mutation testing of the agent validators and loop
 pnpm build
 pnpm audit:deps
@@ -111,22 +144,28 @@ Property and fuzz tests run with `pnpm test`; `CIE_FUZZ_RUNS=3000` runs more cas
 | --- | --- |
 | `apps/api` | Fastify API: auth, tenant and role guards, ingestion, conversations, analysis, intelligence, chat, actions, feedback, ops metrics, request tracing |
 | `apps/web` | React + Vite UI |
-| `apps/worker` | Outbox relay, BullMQ consumer, task runner, reconciler, graceful shutdown |
+| `apps/worker` | Outbox relay, BullMQ consumer, task runner, transcription, reconciler, retention, graceful shutdown, benchmark |
 | `packages/agents` | Agent runtime, discovery/extraction/critic agents, chat planner and composer, action planner and validator, generator-critic loop, mock rules |
 | `packages/providers` | Provider interface, mock, OpenAI and Bedrock adapters, retries, budgets, call metadata |
+| `packages/transcription` | Audio checks, the transcription interface, the mock and one opt-in adapter |
 | `packages/contracts` | Zod DTOs, error codes, state machines (shared by API and web) |
 | `packages/ingestion` | Format detection, streaming parsers, normalisation, segmentation, redaction |
 | `packages/db` | Prisma schema, SQL migrations, tenant-scoped queries, ingestion sink, seed |
 | `packages/observability` | pino logger with credential redaction and PII scrubbing, trace context helpers, opt-in OpenTelemetry SDK setup, request metrics |
-| `packages/evals` | Seeded synthetic dataset generator, the mock evaluation harness and the gold-set evaluator |
+| `packages/evals` | Seeded synthetic dataset generator, mock evaluation, development, held-out and statement sets, model comparison with a spending cap |
+| `infra/`, `scripts/` | Production images and configuration; backup, restore and smoke test |
 | `fixtures/` | Committed synthetic smoke dataset and the gold evaluation set (see [fixtures/README.md](fixtures/README.md), [fixtures/gold/README.md](fixtures/gold/README.md)) |
-| `docs/` | Plan, status, architecture, security, API, ADRs |
+| `docs/` | Everything below |
 
 
 ## Docs
 
 - [docs/STATUS.md](docs/STATUS.md): what is built and verified, with real command output.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): data flow, schema and key decisions.
+- [docs/DEMO.md](docs/DEMO.md): a five-minute demo script. [docs/INTERVIEW.md](docs/INTERVIEW.md): talking points.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): diagram, data flow, schema and key decisions.
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): production containers, backup, restore. [docs/AWS.md](docs/AWS.md): a design, not deployed.
+- [docs/evaluation/RESULTS.md](docs/evaluation/RESULTS.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md): measurements.
+- [docs/READINESS.md](docs/READINESS.md): production checklist, including what is missing.
 - [docs/SECURITY.md](docs/SECURITY.md): threat model, redaction limits and known gaps.
 - [docs/API.md](docs/API.md): endpoints and error format.
 - [docs/ADRs](docs/ADRs): architecture decision records.

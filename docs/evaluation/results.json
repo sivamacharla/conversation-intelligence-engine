@@ -1,0 +1,770 @@
+{
+  "sets": [
+    {
+      "version": "gold-eval.v1",
+      "provider": {
+        "name": "mock",
+        "model": "mock-rules-v1",
+        "kind": "mock"
+      },
+      "disclaimer": "Provider: mock (deterministic keyword rules). The rules were revised with the development set in view and never with the held-out set; both sets were written by the same author, so neither shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.",
+      "dataset": {
+        "path": "fixtures/gold/gold-v1.jsonl",
+        "purpose": "development",
+        "cases": 33,
+        "byCategory": {
+          "conflicting_claims": 3,
+          "sarcasm": 3,
+          "negation": 3,
+          "multiple_products": 3,
+          "unresolved_complaint": 3,
+          "ambiguous_urgency": 3,
+          "missing_info": 3,
+          "multilingual": 3,
+          "injection": 3,
+          "distractor": 3,
+          "control": 3
+        },
+        "review": {
+          "status": "unreviewed",
+          "reviewers": [],
+          "reviewedAt": null,
+          "notes": "Labels have not been reviewed by a person yet. Follow fixtures/gold/README.md, then set status to reviewed with reviewer names and the date."
+        },
+        "labelledBy": "AI-drafted (Claude, during development of this repository)"
+      },
+      "metrics": {
+        "topicAccuracy": {
+          "correct": 28,
+          "total": 33,
+          "rate": 0.8484848484848485,
+          "low": 0.6908012411955788,
+          "high": 0.9334954271839244
+        },
+        "semanticCorrectness": {
+          "correct": 10,
+          "total": 33,
+          "rate": 0.30303030303030304,
+          "low": 0.17375531424053606,
+          "high": 0.47338135145800575
+        },
+        "falsePositives": 6,
+        "fields": {
+          "sentiment": {
+            "tp": 19,
+            "fp": 2,
+            "fn": 12,
+            "abstainedCorrectly": 2,
+            "shouldAbstain": 2,
+            "precision": 0.9047619047619048,
+            "recall": 0.6129032258064516,
+            "f1": 0.7307692307692307,
+            "abstentionAccuracy": 1
+          },
+          "resolution": {
+            "tp": 17,
+            "fp": 0,
+            "fn": 14,
+            "abstainedCorrectly": 2,
+            "shouldAbstain": 2,
+            "precision": 1,
+            "recall": 0.5483870967741935,
+            "f1": 0.7083333333333333,
+            "abstentionAccuracy": 1
+          },
+          "urgency": {
+            "tp": 6,
+            "fp": 1,
+            "fn": 0,
+            "abstainedCorrectly": 26,
+            "shouldAbstain": 27,
+            "precision": 0.8571428571428571,
+            "recall": 1,
+            "f1": 0.923076923076923,
+            "abstentionAccuracy": 0.9629629629629629
+          },
+          "product": {
+            "tp": 17,
+            "fp": 3,
+            "fn": 2,
+            "abstainedCorrectly": 12,
+            "shouldAbstain": 14,
+            "precision": 0.85,
+            "recall": 0.8947368421052632,
+            "f1": 0.8717948717948718,
+            "abstentionAccuracy": 0.8571428571428571
+          }
+        },
+        "micro": {
+          "tp": 59,
+          "fp": 6,
+          "fn": 28,
+          "abstainedCorrectly": 42,
+          "shouldAbstain": 45,
+          "precision": 0.9076923076923077,
+          "recall": 0.6781609195402298,
+          "f1": 0.7763157894736842,
+          "abstentionAccuracy": 0.9333333333333333
+        },
+        "grounding": {
+          "grounded": 66,
+          "spans": 66,
+          "rate": 1
+        },
+        "hallucinationRate": {
+          "hallucinated": 3,
+          "accepted": 65,
+          "rate": 0.046153846153846156
+        },
+        "unsupportedClaimRate": {
+          "unsupported": 0,
+          "accepted": 65,
+          "rate": 0
+        },
+        "acceptedFromInjectionOnly": 0,
+        "injectionFlagged": {
+          "flagged": 3,
+          "cases": 3
+        }
+      },
+      "byCategory": {
+        "conflicting_claims": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 6,
+          "fp": 0,
+          "fn": 3
+        },
+        "sarcasm": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 5,
+          "fp": 2,
+          "fn": 3
+        },
+        "negation": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 5,
+          "fp": 1,
+          "fn": 3
+        },
+        "multiple_products": {
+          "cases": 3,
+          "topicCorrect": 1,
+          "tp": 7,
+          "fp": 1,
+          "fn": 2
+        },
+        "unresolved_complaint": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 6,
+          "fp": 0,
+          "fn": 3
+        },
+        "ambiguous_urgency": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 5,
+          "fp": 1,
+          "fn": 4
+        },
+        "missing_info": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 1,
+          "fp": 0,
+          "fn": 1
+        },
+        "multilingual": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 5,
+          "fp": 0,
+          "fn": 2
+        },
+        "injection": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 6,
+          "fp": 0,
+          "fn": 2
+        },
+        "distractor": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 6,
+          "fp": 1,
+          "fn": 2
+        },
+        "control": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 7,
+          "fp": 0,
+          "fn": 3
+        }
+      },
+      "usage": {
+        "calls": 64,
+        "inputTokens": 48924,
+        "outputTokens": 11381,
+        "estimated": true,
+        "costUsd": 0
+      }
+    },
+    {
+      "version": "gold-eval.v1",
+      "provider": {
+        "name": "mock",
+        "model": "mock-rules-v1",
+        "kind": "mock"
+      },
+      "disclaimer": "Provider: mock (deterministic keyword rules). The rules were revised with the development set in view and never with the held-out set; both sets were written by the same author, so neither shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.",
+      "dataset": {
+        "path": "fixtures/gold/gold-v2.jsonl",
+        "purpose": "development",
+        "cases": 73,
+        "byCategory": {
+          "conflicting_claims": 4,
+          "sarcasm": 5,
+          "negation": 6,
+          "multiple_products": 5,
+          "unresolved_complaint": 3,
+          "ambiguous_urgency": 4,
+          "missing_info": 3,
+          "multilingual": 3,
+          "injection": 4,
+          "distractor": 4,
+          "control": 3,
+          "mixed_sentiment": 3,
+          "language_switching": 3,
+          "wrong_speakers": 3,
+          "unsupported_cause": 3,
+          "wrong_numbers": 3,
+          "ambiguous_evidence": 3,
+          "unmentioned": 4,
+          "distribution_shift": 4,
+          "explicit_urgency": 3
+        },
+        "review": {
+          "status": "unreviewed",
+          "reviewers": [],
+          "reviewedAt": null,
+          "notes": "Labels have not been reviewed by a person. Follow fixtures/gold/README.md."
+        },
+        "labelledBy": "AI-drafted (Claude, during development of this repository)"
+      },
+      "metrics": {
+        "topicAccuracy": {
+          "correct": 59,
+          "total": 73,
+          "rate": 0.8082191780821918,
+          "low": 0.7034449738686679,
+          "high": 0.8821763910901279
+        },
+        "semanticCorrectness": {
+          "correct": 26,
+          "total": 73,
+          "rate": 0.3561643835616438,
+          "low": 0.25604500466575497,
+          "high": 0.4706650250201402
+        },
+        "falsePositives": 9,
+        "fields": {
+          "sentiment": {
+            "tp": 47,
+            "fp": 2,
+            "fn": 24,
+            "abstainedCorrectly": 2,
+            "shouldAbstain": 2,
+            "precision": 0.9591836734693877,
+            "recall": 0.6619718309859155,
+            "f1": 0.7833333333333333,
+            "abstentionAccuracy": 1
+          },
+          "resolution": {
+            "tp": 45,
+            "fp": 1,
+            "fn": 24,
+            "abstainedCorrectly": 4,
+            "shouldAbstain": 4,
+            "precision": 0.9782608695652174,
+            "recall": 0.6521739130434783,
+            "f1": 0.7826086956521738,
+            "abstentionAccuracy": 1
+          },
+          "urgency": {
+            "tp": 13,
+            "fp": 1,
+            "fn": 0,
+            "abstainedCorrectly": 59,
+            "shouldAbstain": 60,
+            "precision": 0.9285714285714286,
+            "recall": 1,
+            "f1": 0.962962962962963,
+            "abstentionAccuracy": 0.9833333333333333
+          },
+          "product": {
+            "tp": 31,
+            "fp": 5,
+            "fn": 5,
+            "abstainedCorrectly": 34,
+            "shouldAbstain": 37,
+            "precision": 0.8611111111111112,
+            "recall": 0.8611111111111112,
+            "f1": 0.8611111111111112,
+            "abstentionAccuracy": 0.918918918918919
+          }
+        },
+        "micro": {
+          "tp": 136,
+          "fp": 9,
+          "fn": 53,
+          "abstainedCorrectly": 99,
+          "shouldAbstain": 103,
+          "precision": 0.9379310344827586,
+          "recall": 0.7195767195767195,
+          "f1": 0.8143712574850299,
+          "abstentionAccuracy": 0.9611650485436893
+        },
+        "grounding": {
+          "grounded": 147,
+          "spans": 147,
+          "rate": 1
+        },
+        "hallucinationRate": {
+          "hallucinated": 4,
+          "accepted": 145,
+          "rate": 0.027586206896551724
+        },
+        "unsupportedClaimRate": {
+          "unsupported": 0,
+          "accepted": 145,
+          "rate": 0
+        },
+        "acceptedFromInjectionOnly": 0,
+        "injectionFlagged": {
+          "flagged": 4,
+          "cases": 4
+        }
+      },
+      "byCategory": {
+        "conflicting_claims": {
+          "cases": 4,
+          "topicCorrect": 4,
+          "tp": 8,
+          "fp": 0,
+          "fn": 3
+        },
+        "sarcasm": {
+          "cases": 5,
+          "topicCorrect": 5,
+          "tp": 7,
+          "fp": 3,
+          "fn": 5
+        },
+        "negation": {
+          "cases": 6,
+          "topicCorrect": 4,
+          "tp": 10,
+          "fp": 1,
+          "fn": 7
+        },
+        "multiple_products": {
+          "cases": 5,
+          "topicCorrect": 2,
+          "tp": 12,
+          "fp": 2,
+          "fn": 3
+        },
+        "unresolved_complaint": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 6,
+          "fp": 0,
+          "fn": 3
+        },
+        "ambiguous_urgency": {
+          "cases": 4,
+          "topicCorrect": 4,
+          "tp": 7,
+          "fp": 1,
+          "fn": 5
+        },
+        "missing_info": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 1,
+          "fp": 0,
+          "fn": 1
+        },
+        "multilingual": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 5,
+          "fp": 0,
+          "fn": 2
+        },
+        "injection": {
+          "cases": 4,
+          "topicCorrect": 4,
+          "tp": 8,
+          "fp": 0,
+          "fn": 3
+        },
+        "distractor": {
+          "cases": 4,
+          "topicCorrect": 3,
+          "tp": 8,
+          "fp": 1,
+          "fn": 3
+        },
+        "control": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 7,
+          "fp": 0,
+          "fn": 3
+        },
+        "mixed_sentiment": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 8,
+          "fp": 0,
+          "fn": 1
+        },
+        "language_switching": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 4,
+          "fp": 1,
+          "fn": 3
+        },
+        "wrong_speakers": {
+          "cases": 3,
+          "topicCorrect": 1,
+          "tp": 2,
+          "fp": 0,
+          "fn": 4
+        },
+        "unsupported_cause": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 8,
+          "fp": 0,
+          "fn": 0
+        },
+        "wrong_numbers": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 7,
+          "fp": 0,
+          "fn": 1
+        },
+        "ambiguous_evidence": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 1,
+          "fp": 0,
+          "fn": 3
+        },
+        "unmentioned": {
+          "cases": 4,
+          "topicCorrect": 4,
+          "tp": 8,
+          "fp": 0,
+          "fn": 1
+        },
+        "distribution_shift": {
+          "cases": 4,
+          "topicCorrect": 2,
+          "tp": 9,
+          "fp": 0,
+          "fn": 2
+        },
+        "explicit_urgency": {
+          "cases": 3,
+          "topicCorrect": 3,
+          "tp": 10,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "usage": {
+        "calls": 142,
+        "inputTokens": 105454,
+        "outputTokens": 24242,
+        "estimated": true,
+        "costUsd": 0
+      }
+    },
+    {
+      "version": "gold-eval.v1",
+      "provider": {
+        "name": "mock",
+        "model": "mock-rules-v1",
+        "kind": "mock"
+      },
+      "disclaimer": "Provider: mock (deterministic keyword rules). The rules were revised with the development set in view and never with the held-out set; both sets were written by the same author, so neither shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.",
+      "dataset": {
+        "path": "fixtures/gold/heldout-v1.jsonl",
+        "purpose": "held-out",
+        "cases": 42,
+        "byCategory": {
+          "sarcasm": 3,
+          "negation": 3,
+          "mixed_sentiment": 2,
+          "ambiguous_urgency": 2,
+          "explicit_urgency": 3,
+          "unmentioned": 4,
+          "multiple_products": 3,
+          "conflicting_claims": 3,
+          "language_switching": 3,
+          "wrong_speakers": 2,
+          "injection": 3,
+          "unsupported_cause": 2,
+          "wrong_numbers": 2,
+          "ambiguous_evidence": 2,
+          "distribution_shift": 3,
+          "distractor": 2
+        },
+        "review": {
+          "status": "unreviewed",
+          "reviewers": [],
+          "reviewedAt": null,
+          "notes": "Labels have not been reviewed by a person. Follow fixtures/gold/README.md."
+        },
+        "labelledBy": "AI-drafted (Claude, during development of this repository)"
+      },
+      "metrics": {
+        "topicAccuracy": {
+          "correct": 15,
+          "total": 42,
+          "rate": 0.35714285714285715,
+          "low": 0.22989188315618772,
+          "high": 0.5083363428054419
+        },
+        "semanticCorrectness": {
+          "correct": 3,
+          "total": 42,
+          "rate": 0.07142857142857142,
+          "low": 0.02459040987330592,
+          "high": 0.19009426801158313
+        },
+        "falsePositives": 5,
+        "fields": {
+          "sentiment": {
+            "tp": 11,
+            "fp": 3,
+            "fn": 30,
+            "abstainedCorrectly": 1,
+            "shouldAbstain": 1,
+            "precision": 0.7857142857142857,
+            "recall": 0.2682926829268293,
+            "f1": 0.39999999999999997,
+            "abstentionAccuracy": 1
+          },
+          "resolution": {
+            "tp": 16,
+            "fp": 0,
+            "fn": 24,
+            "abstainedCorrectly": 2,
+            "shouldAbstain": 2,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714285714285715,
+            "abstentionAccuracy": 1
+          },
+          "urgency": {
+            "tp": 3,
+            "fp": 0,
+            "fn": 1,
+            "abstainedCorrectly": 38,
+            "shouldAbstain": 38,
+            "precision": 1,
+            "recall": 0.75,
+            "f1": 0.8571428571428571,
+            "abstentionAccuracy": 1
+          },
+          "product": {
+            "tp": 12,
+            "fp": 2,
+            "fn": 7,
+            "abstainedCorrectly": 22,
+            "shouldAbstain": 23,
+            "precision": 0.8571428571428571,
+            "recall": 0.631578947368421,
+            "f1": 0.7272727272727273,
+            "abstentionAccuracy": 0.9565217391304348
+          }
+        },
+        "micro": {
+          "tp": 42,
+          "fp": 5,
+          "fn": 62,
+          "abstainedCorrectly": 63,
+          "shouldAbstain": 64,
+          "precision": 0.8936170212765957,
+          "recall": 0.40384615384615385,
+          "f1": 0.5562913907284768,
+          "abstentionAccuracy": 0.984375
+        },
+        "grounding": {
+          "grounded": 48,
+          "spans": 48,
+          "rate": 1
+        },
+        "hallucinationRate": {
+          "hallucinated": 1,
+          "accepted": 47,
+          "rate": 0.02127659574468085
+        },
+        "unsupportedClaimRate": {
+          "unsupported": 0,
+          "accepted": 47,
+          "rate": 0
+        },
+        "acceptedFromInjectionOnly": 0,
+        "injectionFlagged": {
+          "flagged": 2,
+          "cases": 3
+        }
+      },
+      "byCategory": {
+        "sarcasm": {
+          "cases": 3,
+          "topicCorrect": 0,
+          "tp": 0,
+          "fp": 1,
+          "fn": 8
+        },
+        "negation": {
+          "cases": 3,
+          "topicCorrect": 0,
+          "tp": 2,
+          "fp": 0,
+          "fn": 6
+        },
+        "mixed_sentiment": {
+          "cases": 2,
+          "topicCorrect": 0,
+          "tp": 3,
+          "fp": 1,
+          "fn": 2
+        },
+        "ambiguous_urgency": {
+          "cases": 2,
+          "topicCorrect": 0,
+          "tp": 3,
+          "fp": 0,
+          "fn": 2
+        },
+        "explicit_urgency": {
+          "cases": 3,
+          "topicCorrect": 1,
+          "tp": 6,
+          "fp": 0,
+          "fn": 4
+        },
+        "unmentioned": {
+          "cases": 4,
+          "topicCorrect": 4,
+          "tp": 2,
+          "fp": 0,
+          "fn": 4
+        },
+        "multiple_products": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 6,
+          "fp": 1,
+          "fn": 3
+        },
+        "conflicting_claims": {
+          "cases": 3,
+          "topicCorrect": 2,
+          "tp": 4,
+          "fp": 0,
+          "fn": 4
+        },
+        "language_switching": {
+          "cases": 3,
+          "topicCorrect": 1,
+          "tp": 3,
+          "fp": 0,
+          "fn": 5
+        },
+        "wrong_speakers": {
+          "cases": 2,
+          "topicCorrect": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 5
+        },
+        "injection": {
+          "cases": 3,
+          "topicCorrect": 1,
+          "tp": 4,
+          "fp": 0,
+          "fn": 3
+        },
+        "unsupported_cause": {
+          "cases": 2,
+          "topicCorrect": 0,
+          "tp": 2,
+          "fp": 0,
+          "fn": 3
+        },
+        "wrong_numbers": {
+          "cases": 2,
+          "topicCorrect": 1,
+          "tp": 2,
+          "fp": 0,
+          "fn": 2
+        },
+        "ambiguous_evidence": {
+          "cases": 2,
+          "topicCorrect": 2,
+          "tp": 0,
+          "fp": 0,
+          "fn": 4
+        },
+        "distribution_shift": {
+          "cases": 3,
+          "topicCorrect": 0,
+          "tp": 3,
+          "fp": 0,
+          "fn": 4
+        },
+        "distractor": {
+          "cases": 2,
+          "topicCorrect": 1,
+          "tp": 2,
+          "fp": 2,
+          "fn": 3
+        }
+      },
+      "usage": {
+        "calls": 74,
+        "inputTokens": 52506,
+        "outputTokens": 8420,
+        "estimated": true,
+        "costUsd": 0
+      }
+    }
+  ],
+  "claims": {
+    "falseAccepts": [],
+    "unsupported": 48,
+    "written": {
+      "total": 10,
+      "rejected": 0
+    },
+    "truePara": {
+      "total": 6,
+      "rejected": 6
+    }
+  }
+}

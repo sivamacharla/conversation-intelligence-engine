@@ -1,7 +1,42 @@
-# Architecture (milestones 1 to 3)
+# Architecture (milestones 1 to 4)
 
-Milestone 1 (ingestion) is described first; the analysis engine added in milestone 2 follows in
-[Analysis engine (milestone 2)](#analysis-engine-milestone-2).
+## The system at a glance
+
+```mermaid
+flowchart LR
+  browser([Browser]) -->|HTTPS| web[nginx<br/>web app, CSP]
+  web -->|/v1| api[API<br/>Fastify]
+  api -->|rows + outbox event<br/>in one transaction| pg[(PostgreSQL<br/>state, results, budgets,<br/>outbox, audit)]
+  api -.->|shared rate limits| redis[(Redis<br/>BullMQ)]
+  api -->|recordings, uploads| files[(upload folder)]
+  subgraph workers [Workers]
+    analysis[analysis<br/>discover, extract, critic,<br/>uploads, actions, retention]
+    audio[audio<br/>transcription]
+  end
+  pg -->|outbox relay| analysis
+  analysis -->|announce| redis
+  redis -->|look at job X| analysis
+  redis --> audio
+  analysis <-->|lease, commit| pg
+  audio <-->|lease, commit| pg
+  files --> analysis
+  files --> audio
+  api --> gate{price? limits?<br/>run budget?}
+  analysis --> gate
+  audio --> gate
+  gate -->|default| mock[mock providers]
+  gate -.->|opt-in, paid| real[OpenAI / Bedrock /<br/>speech-to-text]
+  api -.-> otel[OpenTelemetry collector]
+  analysis -.-> otel
+```
+
+PostgreSQL holds all state. Redis only carries "look at this job" messages and rate-limit counters,
+so losing it loses nothing. Dashed lines are optional or carry no state.
+
+The sections below follow the milestones: ingestion (1), the
+[analysis engine](#analysis-engine-milestone-2) (2),
+[analytics, chat and actions](#milestone-3-intelligence-chat-actions-and-feedback) (3), and
+[grounding, recovery, budgets, accounts and audio](#milestone-4-grounding-recovery-budgets-accounts-and-audio) (4).
 
 ## Data flow
 
@@ -39,9 +74,9 @@ Recovery: the API runs a reconciler at startup and every lease/2. It fails batch
 is older than the lease (`ingestion_interrupted`). Their counters are already exact, because they
 were written in the same transactions as the rows. A client disconnect fails the batch at once.
 
-Ingestion still runs inside the HTTP request (ADR 0003). Moving large batches to the worker was
-planned for milestone 2 but is **not done**; the pipeline talks to an injected `IngestionSink`, so it
-can move without changes.
+The same pipeline runs in two places: inside the request (`POST /v1/ingestion/batches`, ADR 0003) and in
+a worker (`POST /v1/ingestion/jobs`), because it talks to an injected `IngestionSink`. The web app offers
+both and uses the worker for large files.
 
 ## Packages and boundaries
 
@@ -50,7 +85,8 @@ can move without changes.
 - `ingestion` is pure: no database and no HTTP. Input is an async byte stream and a sink.
   Unit-testable with an in-memory sink.
 - `db` owns every query. Each query function takes `organizationId` as a required argument; there is
-  no unscoped read helper.
+  no unscoped read helper. The worker's housekeeping (reconciliation, retention, expired sessions)
+  is the exception: it works across tenants by design and returns counts, never content.
 - `api` only composes: config, logger, plugins and thin routes. `buildApp(deps)` is used both by
   the server and by the integration tests (through `inject`).
 - `evals` generates datasets. Its labels predict exact ingestion outcomes, and a test runs the real
@@ -226,7 +262,7 @@ foreign key.
                                     ▼     ▼                                    ▼
                     rates + intervals   composer (model) → checkAnswer       pending_approval ── person (approver)
                     comparisons         numbers ∈ facts, citations known       │ approve: outbox event
-                    trends (tests)        │ fail → fallback / failed           ▼
+                    trends (tests)        │ (since milestone 4: see below)     ▼
                     → overview API        ▼                                  worker: execute once → mock ticket
                     → insights          answer + sources + feedback          audit_events (append-only)
 ```
@@ -237,8 +273,8 @@ foreign key.
   (rates, Wilson intervals, Newcombe differences, z-tests, Simpson checks, trends) is computed in
   code from those counts (`packages/contracts/src/stats.ts`), so every number traces to a count.
 - **Chat** (`packages/agents/src/chat`, `packages/db/src/intelligence/chat.ts`). The model never
-  sees the database: it picks tools and writes prose. Tool results carry the facts (numbers) the
-  composer may use and the quotes it may cite; `checkAnswer` enforces both.
+  sees the database: it picks tools and points at their results. How the answer is written and
+  checked changed in milestone 4, below.
 - **Actions** (`packages/agents/src/actions.ts`, `packages/db/src/intelligence/actions.ts`). The
   planner proposes; deterministic code validates; only a person with `actions:approve` can approve;
   the worker executes against mock tables. Text in transcripts cannot cause execution: a proposal
@@ -256,6 +292,78 @@ evidence with a FK that forces evidence to cite its own conversation), `20261224
 triggers, feedback, ingestion jobs) and `20261224000200_llm_calls_outside_runs` (ledger rows for
 chat and action calls).
 
+## Milestone 4: grounding, recovery, budgets, accounts and audio
+
+### Claims, not prose
+
+Checking that every number in a model's answer exists somewhere in the results is not enough: "Router
+complaints were 40%" passes when 40% is the figure for modems. So the model no longer writes text.
+
+```text
+tool results ── facts {id, metric, subject, window, numerator, denominator, value, low, high, sufficient}
+      │         quotes {id, conversation, segment, text}
+      ▼
+composer (model) returns claims by id:   fact r1.f2 | comparison r1.f2 vs r1.f3 | ranking | trend |
+      │                                  quote e1 | limitation (fixed list)
+      ▼
+code: does each id exist? same metric and window? enough data? is the difference significant after
+      correcting for the number of comparisons?          ── no → the claim is dropped
+      ▼
+code writes the sentence with subject, period, counts and citation (statements.ts)
+      ▼
+checkAnswer: every line of the finished answer must be word for word a sentence the results support
+```
+
+The cost is that a true paraphrase is refused as well, and answers read plainly. That is the trade.
+
+### Every kind of work has the same recovery
+
+| | Analysis task | Uploaded file | Recording | Approved action |
+| --- | --- | --- | --- | --- |
+| Announced through the outbox, in the transaction that created it | yes | yes | yes | yes |
+| Claimed by compare-and-set with a lease | task lease | job heartbeat | lease | lease |
+| Heartbeat while working | yes | yes | yes | yes |
+| Commit refuses a worker that lost its claim | yes | yes (batch fence) | yes | yes |
+| Attempts limited | `max_attempts` | 3 | 3 | 3 |
+| Repeating it is harmless because of | `UNIQUE (run, conversation)` | row deduplication | `UNIQUE` live SHA-256 | one execution row per proposal |
+| Can be cancelled | yes | yes | yes | before it runs |
+
+The reconciler looks for expired leases, announces waiting work whose message was lost, and gives up
+on work that failed too often, with a reason. Events that can never be published are set aside
+(`dead_lettered_at`) instead of blocking the ones behind them. The guarantee is *at least once
+delivery, one committed effect*. For a future executor that calls an outside system, that system must
+accept an idempotency key; the mock ones only write to this database.
+
+### Money
+
+A paid call passes three gates or is not made: the model has a configured price; the organization has
+daily and monthly limits; the run's budget has room. Each call reserves its worst case with the limit
+in the `WHERE` clause, in one transaction with a reservation row, and is settled exactly once. A
+reservation left by a dead process is charged at its worst case after 15 minutes. `LLM_ROUTES` can give
+some purposes another model of the same provider; it is configuration and never reacts to errors.
+
+### Accounts, retention and deletion
+
+Password accounts and invitations exist only when demo sign-in is off, and the reverse (ADR 0006).
+Conversations can expire after a number of days per organization. Deleting a conversation deletes its
+segments, extractions and evidence by foreign key, and clears chat answers, insights and other copies
+of its text in the same transaction.
+
+### Recordings
+
+`packages/transcription` parses WAV and MP3 headers itself, and defines `TranscriptionProvider`. A
+worker with the `audio` role transcribes the file, turns the turns into the same input as an
+uploaded transcript, and sends it through the same redaction, segmentation and deduplication. The
+mock returns a fixed transcript that does not come from the audio, and says so.
+
+### Search and analytics at size
+
+Searching text for a substring read every row; trigram indexes (`pg_trgm`) replaced that. Measurements
+and query plans are in [BENCHMARKS.md](BENCHMARKS.md).
+
+Schema additions: migrations `20261226000000` to `20261226000400` (statements and leases, spending
+limits, accounts and retention, audio jobs, indexes).
+
 ## Decisions
 
 See [ADRs](ADRs/):
@@ -265,6 +373,8 @@ See [ADRs](ADRs/):
 - 0003: ingestion, dedupe and redaction
 - 0004: demo auth and tenancy
 - 0005: queue, outbox, leases and recovery
+- 0006: password accounts next to demo sign-in
+- 0007: chat answers are claims, and code writes the sentences
 
 ## Ports
 

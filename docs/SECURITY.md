@@ -1,7 +1,12 @@
-# Security notes (milestones 1 to 3)
+# Security notes and threat model (milestones 1 to 4)
 
 This is a portfolio project running on synthetic data. The controls below are real and tested, but the
 system has not been externally reviewed. Do not load real customer data into it.
+
+What is protected: conversation text and recordings, tenant separation, accounts and sessions, money
+spent on models, and the audit trail. Who is assumed hostile: anyone on the internet, members of one
+organization towards another, members beyond their role, the text inside transcripts and recordings,
+and the output of a model. Who is trusted: the operator of the servers and database.
 
 ## Threat model and controls
 
@@ -20,7 +25,15 @@ system has not been externally reviewed. Do not load real customer data into it.
 | Prototype pollution through CSV headers | csv-parse ≥ 7.0.2. Headers named `__proto__`, `constructor` and `prototype` are renamed to ignored columns | `pipeline.test.ts` |
 | Inherited object properties as speaker roles | Speaker labels are looked up in a `Map` and the role is validated against the four allowed values before storage | `independent-edge-cases.test.ts`, `remediation.test.ts` (D3) |
 | Ambiguous input resolved silently | Duplicate JSON keys, duplicate CSV columns, invalid UTF-8, out-of-range or backward transcript times, nonexistent or ambiguous local times and contradictory offsets are rejected, not guessed | `remediation.test.ts` (D13-D17, PD1, PD3, PD4) |
-| Brute force or abuse | Per-IP rate limits: global, upload and login, all configurable | 429 test |
+| Brute force or abuse | Per-IP rate limits (global, upload, login, runs, chat), shared by all API processes through Redis. `X-Forwarded-For` counts only from a configured number of trusted proxies. Failed passwords also lock the account for a growing time (from the fifth, up to 15 minutes), counted in the database | `accounts.test.ts` (two API processes share one allowance; a forged header changes nothing) |
+| Stolen or guessed passwords | scrypt (N=2^15, r=8, p=3, a 16-byte salt), at least 12 characters, not the email address; at most a few hashes at once, so sign-ins cannot exhaust memory; one answer and similar work for unknown, locked and wrong; no default account; invitations are single-use, stored hashed and expire after 7 days | `accounts.test.ts` |
+| Long-lived sessions | Absolute and idle expiry; a password change ends other sessions; removing a member ends theirs at the next request; expired rows are deleted by the worker | `accounts.test.ts` |
+| Script injection in the web app | React escapes all text; no HTML from data is rendered. The production web server sends `default-src 'none'; script-src 'self'` with no inline allowance, plus HSTS, `nosniff`, frame denial and `no-referrer` | `scripts/smoke-prod.mjs` checks the real responses |
+| Spending beyond what was agreed | Three independent stops for a paid call: a price must be configured, an administrator must have set daily and monthly limits, and the run has its own budget. Each call holds its worst case in the database before it is sent, with the limits in the `WHERE` clause, and is settled once; one that died is charged at its worst case. Routes are fixed configuration: nothing falls back to another model | `spending.test.ts` (50 concurrent calls against a limit), `budget.test.ts`, `m-cases.test.ts` |
+| Hostile recordings | Size limit while streaming; container and frame headers are parsed by code in this repository without native decoders; duration, channels and sample rate limited; the declared extension must match the content; random file names in a private folder; the recording is deleted after use | `packages/transcription/test`, `background-jobs.test.ts` |
+| Personal data in recordings | The transcript is masked in the worker's memory before anything is stored. The same recording is processed once per organization | `audio-jobs.test.ts` searches every table and log line |
+| Data kept too long | Retention per organization; deletion of a conversation, or of the organization, removes extractions, quotes, evidence and chat answers that quoted it. The audit trail records that it happened, without content | `accounts.test.ts` |
+| A compromised service container | No shell or package manager, read-only file system, no capabilities, uid without privileges; the database role cannot change the schema; database and queue have no route to the internet | `scripts/smoke-prod.mjs --faults` |
 | Demo login left on in production | Config refuses `DEMO_LOGIN_ENABLED=true` with `NODE_ENV=production`, and the default is off | `config.test.ts` |
 | Prompt injection in transcripts | The model gets no tools and causes no effects: it returns one JSON object, which code validates before storing anything. Transcript text goes only into an escaped data block marked untrusted. Every claim needs an exact quote from its own conversation; claims supported only by instruction-like text are held for review; the critic can only return codes | `packages/agents/test/security.test.ts`, agents and property tests, the eval fault suite, worker integration tests |
 | A model leaks or invents personal data | Model-written free text is redacted with the ingestion rules, links are replaced, quotes come from already-masked text | `security.test.ts`, eval metric `plantedPiiLeaks` (0), worker test greps stored output and logs |
@@ -29,7 +42,7 @@ system has not been externally reviewed. Do not load real customer data into it.
 | Provider credentials in logs or errors | Provider errors carry fixed messages and HTTP status only; response bodies and headers are never copied. Config errors name variables, not values. Call logs store metadata only | provider tests (fake server returns the key in its body), config tests |
 | Duplicate or replayed queue messages | Compare-and-set claims, lease fencing on every commit, `UNIQUE (run_id, conversation_id)` | worker tests: duplicate delivery, 10 concurrent claims, lease takeover |
 | Model-written SQL or unbounded data access from chat | The chat model chooses among five read-only tools with strict Zod arguments; tools run fixed parameterised SQL in a `READ ONLY` transaction with a statement timeout and row limits, always filtered by the caller's organization. No SQL text from a model or a user is executed; SQL in a question is only search text | `apps/api/test/integration/chat.test.ts`, `packages/agents/test/chat.test.ts` |
-| Fabricated numbers or citations in chat answers | `checkAnswer`: every number in an answer must equal a fact a tool returned (count or rounded percentage) and every `[rN]`/`[eN]` citation must exist; otherwise the answer falls back to tool summaries or is marked `failed` | chat unit tests with a mock that fabricates "73%" and `[e99]` |
+| Fabricated or misattributed statements in chat | The model never writes a sentence. It names facts, trends and quotes by id; code writes each sentence with its subject, period, counts and citation, and decides direction and significance. A finished answer is checked again line by line against the complete set of sentences the results support, so a right number about the wrong product is refused | `m-cases.test.ts` (M301-M310), 48 unsupported statements in `claims-v1.jsonl` |
 | Chat threads read by other users | Threads are filtered by organization and owner; another user or tenant gets 404 | chat integration tests |
 | Actions triggered by transcript text | Only allowlisted mock action types with strict payloads; a deterministic validator refuses instruction-like text, money (refunds, credits, discounts, payments), invalid payloads and proposals resting only on suspected-injection quotes; execution requires an approval by a user with `actions:approve`; the API never executes | `packages/agents/test/actions.test.ts`, `apps/worker/test/integration/actions.test.ts`, `apps/api/test/integration/actions.test.ts` |
 | Duplicate or stale execution | Compare-and-set transitions; one outbox event per approval; unique execution and mock-ticket rows per proposal; approval deadline (72 h) checked at approval and swept by the reconciler | concurrent approvals (8 at once → 1 ticket), replayed queue messages, expiry tests |
@@ -89,21 +102,25 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 - **Dependency audit.** `pnpm audit --prod` reports 2 high advisories, `effect` (GHSA-7589-6fvf-x4pw)
   and `deepmerge-ts` (GHSA-ggr8-5vv4-36mx). Both come in only through the Prisma 6 CLI's config loader
   (`prisma › @prisma/config`). That is developer tooling that reads local config. Uploads and HTTP
-  requests never reach it. The fix is the Prisma 7 major upgrade, planned for a later milestone.
-- **Rate limits.** They are kept in process memory, so they are per instance. `trustProxy` is off: behind
-  a reverse proxy, all clients would share one bucket until a trusted-proxy setting is configured.
-- **Demo authentication only.** There is no password, SSO or MFA. Real authentication is out of scope
-  for the portfolio milestones.
-- **Expired sessions are not cleaned up.** Expired and revoked rows stay in the table until housekeeping arrives.
-- **No CSP for the web app.** Helmet's CSP covers API responses only. The Vite dev server sends no CSP,
-  so a production web host would need one.
-- **Two upload paths.** `POST /v1/ingestion/batches` still ingests inside the request (used by the web
-  app). `POST /v1/ingestion/jobs` stores the file and lets the worker ingest it. The job path needs the
-  API and worker to share `INGEST_STORAGE_DIR`; across hosts that means shared storage (for example
-  an object store), which is not built.
-- **Chat and action prompts depend on the model following instructions.** The safety controls do not:
-  tools are read-only and fixed, answers are checked against tool facts, actions need a person. A real
-  model could still write a misleading sentence without numbers; the answer view shows its sources.
+  requests never reach it. The production API and worker images do not contain the Prisma CLI or either
+  package; only the one-off migration image does. The fix is the Prisma 7 major upgrade, not done.
+- **Rate limits without Redis.** If Redis is unreachable, the API keeps serving and does not limit
+  until it returns. Account locking still works, because it is in the database.
+- **No MFA, SSO or password reset by email.** An administrator removes and invites someone again who
+  lost their password. There is no check against lists of leaked passwords.
+- **Uploads are not scanned for malware.** They are parsed as text or audio and never executed.
+- **Uploads for workers need a shared folder** (`INGEST_STORAGE_DIR`). Object storage is not built.
+- **Files wait unencrypted by the application** in that folder until a worker has read them (`0600` in
+  a `0700` folder). Use an encrypted volume. The same holds for the database.
+- **A model chooses which facts to show.** It cannot state anything false about them, but it could
+  leave a relevant one out. The sources list shows everything the tools returned.
+- **Significance is not importance,** and correlation is not cause. The app says the second; people
+  have to judge the first.
+- **Backups outlive deletion.** A deleted conversation stays in older backups until they are deleted.
+- **Container images** contain operating-system findings without a fix; see
+  [DEPLOYMENT.md](DEPLOYMENT.md#image-vulnerabilities).
+- **The transcription adapter** sends recordings to whichever service is configured, before masking:
+  masking needs the text. Do not enable it without an agreement that covers this.
 - **Approval is a single person.** There is no second approver or separation between the person who
   approves and an admin who could also approve.
 - **Recovery identity is limited to what was received.** A retry of an interrupted upload must match
@@ -118,4 +135,5 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 
 The Postgres password in `.env.example` and `docker-compose.yml` (`cie_local_dev_only`) is a
 placeholder for a container that listens on `127.0.0.1` only. CI uses its own throwaway placeholder.
-Neither protects anything real.
+Neither protects anything real. `docker-compose.prod.yml` has no default secrets and does not start
+without them.
