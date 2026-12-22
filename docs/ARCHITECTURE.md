@@ -1,4 +1,7 @@
-# Architecture (milestone 1)
+# Architecture (milestones 1 and 2)
+
+Milestone 1 (ingestion) is described first; the analysis engine added in milestone 2 follows in
+[Analysis engine (milestone 2)](#analysis-engine-milestone-2).
 
 ## Data flow
 
@@ -36,9 +39,9 @@ Recovery: the API runs a reconciler at startup and every lease/2. It fails batch
 is older than the lease (`ingestion_interrupted`). Their counters are already exact, because they
 were written in the same transactions as the rows. A client disconnect fails the batch at once.
 
-Ingestion runs inside the HTTP request in milestone 1 (ADR 0003). Milestone 2 moves large batches to
-a BullMQ worker. The pipeline already talks to an injected `IngestionSink`, so the worker will reuse
-it unchanged.
+Ingestion still runs inside the HTTP request (ADR 0003). Moving large batches to the worker was
+planned for milestone 2 but is **not done**; the pipeline talks to an injected `IngestionSink`, so it
+can move without changes.
 
 ## Packages and boundaries
 
@@ -99,6 +102,107 @@ Defined in `packages/contracts/src/state-machine.ts`. They are enforced with
 count says whether the writer won. Tests cover illegal jumps, eight concurrent writers (exactly one
 wins), the wrong tenant, and task lease ownership.
 
+## Analysis engine (milestone 2)
+
+```
+POST /v1/analysis/runs (Idempotency-Key)            browser: Analysis, run, topic explorer, evidence
+   │  one transaction: agent_run (queued) + first task + outbox_event
+   ▼
+outbox_events ── relay (SELECT … FOR UPDATE SKIP LOCKED, job id = event id) ──► Redis / BullMQ
+                                                                                 │ "look at task X"
+worker (apps/worker) ◄───────────────────────────────────────────────────────────┘
+   1. claim: lock run row ─► task pending → leased → running (compare-and-set), lease + attempt++
+   2. heartbeat extends the lease; stops the task if the lease moved or the run stopped
+   3. stage work, outside any transaction, through the agent runtime:
+        discover: stratified sample (product × region × month) ─► discovery agent per 25
+                  conversations ─► deterministic merge ─► taxonomy (+ "unclassified")
+        extract:  ≤ 10 conversations per task ─► extraction agent ─► critic ─► regenerate failed
+                  fields (≤ criticRounds) ─► record with per-field review state
+   4. commit: lock run row ─► fence (still running, lease still mine, run still running)
+        ─► write results ─► task succeeded ─► next tasks + outbox events ─► finish the run when
+        no task can still progress (summary computed from stored rows)
+   failures: retryable → pending again with a delayed outbox event (2 s, 8 s, …), then
+             dead_lettered; permanent → failed_permanent; the run fails with partial results kept
+reconciler (every 15 s): expired leases → pending / dead-letter; pending tasks with no unpublished
+             event for 2 min → re-announced (covers a lost Redis); duplicates are harmless
+```
+
+### Agent runtime (`packages/agents`)
+
+No LangChain or LangGraph (ADR 0002). An `AgentDefinition<I, O, R>` has a version, a Zod input and
+output schema, a prompt, and a deterministic `review(input, output)` that returns the cleaned result
+and its problems. `runAgent` validates the input, calls the provider, runs `review`, and asks again
+once (configurable 0-2) with a repair note that lists **codes and field paths only**. The registry
+holds exactly three agents (discovery, extraction, critic) and refuses unknown names.
+
+**The model gets no tools.** It reads one data block and returns one JSON object. Every effect
+(storing rows, queueing tasks) is done by code after validation, so a model cannot run SQL, shell
+commands, HTTP requests or writes.
+
+Prompts keep instructions and data apart: the task is in the system and user instructions; the
+transcript goes only into a `<<<DATA … DATA>>>` block as JSON, with the markers escaped inside it,
+under a notice that the content is untrusted.
+
+### Validation of model output
+
+| Check | Effect |
+| --- | --- |
+| Output schema (Zod): statuses, enums, lengths, confidence in [0, 1], topic key pattern | failure → `invalid_output`, retried at the provider level |
+| Evidence: segment belongs to this conversation, quote is exact, span does not split a character | wrong offsets re-anchored to the exact quote; otherwise the evidence is dropped |
+| A claim with no valid evidence left | field `rejected` (`no_valid_evidence`) |
+| Evidence only from text that looks like an injected instruction | field `needs_review` |
+| Free text a model wrote | redacted with the ingestion rules, links replaced by `[URL]`, control characters removed |
+| Topic keys not in the taxonomy | dropped; none left → `unclassified` |
+| Critic verdict per claim: `pass` / `fail` / `uncertain` and a reason code (no free text) | `fail` → the field is regenerated; still failing or uncertain → `needs_review` |
+
+Fields keep three statuses apart: `present` (with evidence), `not_mentioned`, and `explicitly_none`
+(with evidence). Missing data is never filled in.
+
+### Providers (`packages/providers`)
+
+`LlmProvider.generate()` takes messages, a Zod schema, an output-token cap, a timeout and an
+`AbortSignal`, and returns validated output, usage, latency and the provider's request id.
+
+- **Mock** (default): deterministic keyword rules per agent purpose, with fault injection (empty,
+  malformed, schema-invalid output; rate limit; outage; timeout; following injected instructions;
+  fabricated or foreign evidence). It is not a language model.
+- **OpenAI**: Chat Completions with a JSON-schema response format, through `fetch`. Tested against a
+  local fake server only.
+- **Bedrock**: Converse API with one forced tool whose input schema is the output schema. Tested
+  with a fake client only.
+
+Wrappers, applied per request: `withRetries(withBudget(withInstrumentation(provider)))`. Retries use
+exponential backoff with jitter and honour `Retry-After`; invalid output counts as retryable. The
+budget gate holds each request's worst case (estimated input plus output allowance) before it is
+sent and corrects it to the reported usage afterwards. In the worker the gate is a single atomic
+`UPDATE agent_runs … WHERE llm_requests + 1 <= max AND llm_tokens + hold <= max`, so it holds across
+workers. Instrumentation writes one `llm_calls` row per request (metadata only) and an
+OpenTelemetry span.
+
+### Schema additions (migration `20261223000000_analysis`)
+
+| Table | Key constraints |
+| --- | --- |
+| `taxonomy_versions` | `UNIQUE (organization_id, version)`, `UNIQUE (run_id)`; versions allocated under an advisory lock |
+| `topics` | `UNIQUE (taxonomy_version_id, key)`; CHECK key pattern |
+| `extractions` | `UNIQUE (run_id, conversation_id)` (retries are idempotent); CHECK confidence and support in [0, 1] |
+| `evidence_spans` | FK `(segment_id, organization_id)` → segment; CHECK 0 ≤ start < end |
+| `topic_assignments` | `UNIQUE (extraction_id, topic_id)`; rank 0 = primary |
+| `llm_calls` | metadata only: purpose, provider, model, status, error kind, tokens, latency |
+| `evaluation_results` | per-suite metrics |
+| `outbox_events` | partial index on unpublished events |
+| `agent_runs` | `+ summary`, `llm_requests`, `llm_tokens` (budget counters), `cancel_requested_at` |
+
+Every new table carries `organization_id`, and every reference is a composite `(id, organization_id)`
+foreign key.
+
+### Observability
+
+Spans: `agent <name>` per agent step and `llm <purpose>` per provider request, through
+`@opentelemetry/api`. They are no-ops unless an OpenTelemetry SDK is registered; no SDK or exporter
+ships with the project, and the API and queue are not instrumented yet. Span attributes and logs
+carry ids, purposes, counts and error kinds, never prompts, answers or transcript text.
+
 ## Decisions
 
 See [ADRs](ADRs/):
@@ -107,6 +211,7 @@ See [ADRs](ADRs/):
 - 0002: custom agent runtime instead of LangChain/LangGraph
 - 0003: ingestion, dedupe and redaction
 - 0004: demo auth and tenancy
+- 0005: queue, outbox, leases and recovery
 
 ## Ports
 
@@ -115,3 +220,4 @@ See [ADRs](ADRs/):
 | API | 127.0.0.1:4010 |
 | Web (Vite) | 127.0.0.1:5190, proxies `/v1` and `/health` to the API |
 | PostgreSQL | 127.0.0.1:5442 (loopback only) |
+| Redis | 127.0.0.1:6390 (loopback only, AOF on, `noeviction`) |
