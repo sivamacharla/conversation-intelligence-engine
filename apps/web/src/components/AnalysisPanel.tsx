@@ -2,6 +2,7 @@ import type { ExtractionDto } from '@cie/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '../api';
 import { describeReason, FIELD_LABELS } from '../format';
+import { FeedbackButtons } from './Feedback';
 import { useOrgKey } from '../session';
 import { ErrorState, Loading } from './States';
 
@@ -86,6 +87,7 @@ export function AnalysisPanel({ conversationId, onFocus }: { conversationId: str
                   ))}
                 </ul>
               ) : null}
+              <FeedbackButtons target={{ targetType: 'extraction_field', targetId: e.id, field: name as 'intent' }} verdicts={['correct', 'incorrect']} allowCorrection />
             </dd>
           </div>
         ))}

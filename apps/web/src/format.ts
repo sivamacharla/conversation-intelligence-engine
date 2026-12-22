@@ -150,3 +150,49 @@ export function describeReason(code: string): string {
   if (kind?.startsWith('critic_')) return `Reviewer ${kind.slice(7)}: ${(detail ?? '').replaceAll('_', ' ')}.`;
   return code.replaceAll('_', ' ');
 }
+
+/** A rate with its 95% interval, e.g. "42% (36–48%)"; "—" when there is no denominator. */
+export function formatRate(rate: { rate: number | null; low: number | null; high: number | null }): string {
+  if (rate.rate === null) return '—';
+  const p = (x: number) => `${Math.round(x * 100)}`;
+  return rate.low === null || rate.high === null ? `${p(rate.rate)}%` : `${p(rate.rate)}% (${p(rate.low)}–${p(rate.high)}%)`;
+}
+
+/** A signed difference in percentage points, e.g. "+6.2 pts". */
+export function formatPoints(d: number | null): string {
+  if (d === null) return '—';
+  const v = Math.round(d * 1000) / 10;
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(1)} pts`;
+}
+
+export function formatUsd(usd: number): string {
+  return usd < 0.01 && usd > 0 ? '<$0.01' : `$${usd.toFixed(2)}`;
+}
+
+export const WARNING_LABELS: Record<string, string> = {
+  below_minimum_support: 'Too few conversations to compare',
+  unequal_group_sizes: 'Group sizes differ a lot',
+  difference_not_significant: 'Difference not significant',
+  reverses_within_strata: 'Reverses within subgroups (Simpson’s paradox)',
+};
+
+export const TREND_LABELS: Record<string, string> = { rising: 'Rising', falling: 'Falling', stable: 'No significant change', insufficient_data: 'Not enough data' };
+
+export type AnswerPart = { kind: 'text'; value: string } | { kind: 'cite'; id: string };
+
+/**
+ * Splits an answer into text and citation markers like [r1] or [e2], so citations can be rendered
+ * as links to their sources. Markers that name no known source stay plain text.
+ */
+export function splitCitations(text: string, known: ReadonlySet<string>): AnswerPart[] {
+  const parts: AnswerPart[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/\[((?:r|e)\d{1,3})\]/g)) {
+    if (!known.has(m[1]!)) continue;
+    if (m.index > last) parts.push({ kind: 'text', value: text.slice(last, m.index) });
+    parts.push({ kind: 'cite', id: m[1]! });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push({ kind: 'text', value: text.slice(last) });
+  return parts;
+}

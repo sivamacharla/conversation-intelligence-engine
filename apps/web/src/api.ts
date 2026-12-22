@@ -1,4 +1,15 @@
 import {
+  ActionDetailDto,
+  ActionProposalDto,
+  AskResponseDto,
+  ChatThreadDetailDto,
+  ChatThreadDto,
+  FeedbackDto,
+  FeedbackSummaryDto,
+  InsightDto,
+  IntelligenceOverviewDto,
+  type ActionStatus,
+  type FeedbackBody,
   AnalysisRunDetailDto,
   AnalysisRunDto,
   ConversationDetailDto,
@@ -114,6 +125,26 @@ export function qs(params: Record<string, string | number | undefined | null>): 
   return s ? `?${s}` : '';
 }
 
+const Items = <T,>(schema: z.ZodType<T>) => z.object({ items: z.array(schema) });
+const Decision = z.object({ action: ActionDetailDto, replayed: z.boolean() });
+const MetricRow = z.object({ route: z.string(), count: z.number(), errors: z.number(), byStatus: z.record(z.string(), z.number()), p50: z.number(), p95: z.number(), p99: z.number(), sample: z.number() });
+export const OpsMetricsDto = z.object({
+  api: z.object({ uptimeSec: z.number(), rssBytes: z.number(), heapUsedBytes: z.number(), requests: z.array(MetricRow) }),
+  window: z.object({ from: z.string(), to: z.string() }),
+  llm: z.array(z.object({ purpose: z.string(), provider: z.string(), model: z.string(), calls: z.number(), failures: z.number(), byErrorKind: z.record(z.string(), z.number()), estimatedUsage: z.number(), inputTokens: z.number(), outputTokens: z.number(), costUsd: z.number(), unpricedCalls: z.number(), p50Ms: z.number(), p95Ms: z.number() })),
+  tasks: z.array(z.object({ stage: z.string(), finished: z.number(), succeeded: z.number(), failed: z.number(), retried: z.number(), p50Ms: z.number().nullable(), p95Ms: z.number().nullable(), perHour: z.number() })),
+  queue: z.object({ outboxPending: z.number(), outboxOldestAgeMs: z.number().nullable(), tasksQueued: z.number(), tasksRunning: z.number(), ingestionJobsQueued: z.number(), ingestionJobsRunning: z.number(), actionsApproved: z.number(), actionsExecuting: z.number() }),
+});
+export type OpsMetricsDto = z.infer<typeof OpsMetricsDto>;
+export interface OverviewFilters {
+  from: string;
+  to: string;
+  minSupport?: number;
+  product?: string;
+  region?: string;
+}
+export type DecisionKind = 'approve' | 'reject' | 'cancel' | 'retry';
+
 export const api = {
   demoUsers: () => request('GET', '/v1/auth/demo-users', DemoUsersResponse),
   login: (email: string) => request('POST', '/v1/auth/demo-login', MeResponse, { email }),
@@ -138,6 +169,20 @@ export const api = {
   topicConversations: (topicId: string, cursor?: string) =>
     request('GET', `/v1/analysis/topics/${encodeURIComponent(topicId)}/conversations${qs({ limit: 25, cursor })}`, TopicConversationPage),
   extraction: (conversationId: string) => request('GET', `/v1/analysis/conversations/${encodeURIComponent(conversationId)}/extraction`, ExtractionDto),
+  overview: (f: OverviewFilters) => request('GET', `/v1/intelligence/overview${qs({ ...f })}`, IntelligenceOverviewDto),
+  threads: () => request('GET', '/v1/chat/threads', Items(ChatThreadDto)),
+  thread: (id: string) => request('GET', `/v1/chat/threads/${encodeURIComponent(id)}`, ChatThreadDetailDto),
+  createThread: (title?: string) => request('POST', '/v1/chat/threads', ChatThreadDto, title ? { title } : {}),
+  ask: (threadId: string, question: string) => request('POST', `/v1/chat/threads/${encodeURIComponent(threadId)}/messages`, AskResponseDto, { question }),
+  insights: () => request('GET', '/v1/insights', Items(InsightDto)),
+  generateInsights: (f: OverviewFilters) => request('POST', '/v1/insights/generate', Items(InsightDto), f),
+  propose: (insightId: string) => request('POST', `/v1/insights/${encodeURIComponent(insightId)}/propose`, ActionDetailDto, {}),
+  actions: (status?: ActionStatus) => request('GET', `/v1/actions${qs({ status })}`, Items(ActionProposalDto)),
+  action: (id: string) => request('GET', `/v1/actions/${encodeURIComponent(id)}`, ActionDetailDto),
+  decide: (id: string, decision: DecisionKind, note?: string) => request('POST', `/v1/actions/${encodeURIComponent(id)}/${decision}`, Decision, note ? { note } : {}),
+  feedback: (body: FeedbackBody) => request('POST', '/v1/feedback', FeedbackDto, body),
+  feedbackSummary: () => request('GET', '/v1/feedback/summary', FeedbackSummaryDto),
+  opsMetrics: (window: '1h' | '24h' | '7d') => request('GET', `/v1/ops/metrics${qs({ window })}`, OpsMetricsDto),
 };
 
 export interface ConversationFilters {
