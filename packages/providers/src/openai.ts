@@ -1,0 +1,86 @@
+import { z } from 'zod';
+import { errorFromStatus, ProviderError } from './errors';
+import { abortKind, parseStructured, timeoutSignal } from './json';
+import { estimateTokens, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
+
+export interface OpenAIConfig {
+  apiKey: string;
+  model: string;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+interface ChatCompletion {
+  choices?: Array<{ message?: { content?: string | null; refusal?: string | null }; finish_reason?: string }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+/**
+ * OpenAI Chat Completions with a JSON-schema response format. Opt-in: only used when
+ * LLM_PROVIDER=openai with OPENAI_API_KEY and OPENAI_MODEL set. Not verified against the live API
+ * in this repository (no credentials are used); it is tested against a local fake server.
+ */
+export class OpenAIProvider implements LlmProvider {
+  readonly name = 'openai' as const;
+  readonly model: string;
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(private readonly config: OpenAIConfig) {
+    this.model = config.model;
+    this.baseUrl = (config.baseUrl ?? 'https://api.openai.com').replace(/\/+$/, '');
+    this.fetchImpl = config.fetchImpl ?? fetch;
+  }
+
+  async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    const started = performance.now();
+    const signal = timeoutSignal(request.timeoutMs, request.signal);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        signal,
+        headers: { authorization: `Bearer ${this.config.apiKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: this.model,
+          messages: request.messages,
+          max_completion_tokens: request.maxOutputTokens,
+          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          // The schema guides the model; the answer is still validated with Zod afterwards.
+          response_format: { type: 'json_schema', json_schema: { name: request.schemaName, schema: z.toJSONSchema(request.schema), strict: false } },
+        }),
+      });
+    } catch {
+      if (signal.aborted) throw new ProviderError(abortKind(request.signal), { provider: 'openai' });
+      throw new ProviderError('network', { provider: 'openai' });
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw errorFromStatus(res.status, res.headers.get('retry-after'), 'openai');
+    }
+    let body: ChatCompletion;
+    try {
+      body = (await res.json()) as ChatCompletion;
+    } catch {
+      if (signal.aborted) throw new ProviderError(abortKind(request.signal), { provider: 'openai' });
+      throw new ProviderError('invalid_output', { provider: 'openai', issues: ['response body is not JSON'] });
+    }
+    const choice = body.choices?.[0];
+    if (choice?.message?.refusal) throw new ProviderError('invalid_output', { provider: 'openai', issues: ['model refused'] });
+    if (choice?.finish_reason === 'length') throw new ProviderError('invalid_output', { provider: 'openai', issues: ['output truncated'] });
+    const text = choice?.message?.content ?? '';
+    const output = parseStructured(text, request.schema, 'openai');
+    const reported = body.usage?.prompt_tokens !== undefined && body.usage.completion_tokens !== undefined;
+    return {
+      output,
+      usage: reported
+        ? { inputTokens: body.usage!.prompt_tokens!, outputTokens: body.usage!.completion_tokens!, estimated: false }
+        : { inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')), outputTokens: estimateTokens(text), estimated: true },
+      provider: 'openai',
+      model: this.model,
+      latencyMs: Math.round(performance.now() - started),
+      requestId: res.headers.get('x-request-id'),
+      attempts: 1,
+    };
+  }
+}

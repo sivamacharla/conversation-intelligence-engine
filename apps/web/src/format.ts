@@ -108,3 +108,45 @@ export function dayToIso(day: string, endExclusive = false): string | undefined 
 export function newIdempotencyKey(): string {
   return `web-${crypto.randomUUID()}`;
 }
+
+/**
+ * Splits a segment's text around an evidence span for highlighting. Returns null when the span does
+ * not fit the text or does not match the quote, so a stale or wrong span is never highlighted.
+ */
+export function evidenceParts(text: string, start: number, end: number, quote: string): [string, string, string] | null {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > text.length || start >= end) return null;
+  if (text.slice(start, end) !== quote) return null;
+  return [text.slice(0, start), text.slice(start, end), text.slice(end)];
+}
+
+/** "42%" for a share between 0 and 1; "—" for anything else. */
+export function formatShare(share: number): string {
+  return Number.isFinite(share) && share >= 0 && share <= 1 ? `${Math.round(share * 100)}%` : '—';
+}
+
+export const FIELD_LABELS: Record<string, string> = {
+  intent: 'Intent',
+  product: 'Product',
+  issue: 'Issue',
+  sentiment: 'Sentiment',
+  urgency: 'Urgency',
+  resolution: 'Resolution',
+  nextStep: 'Next step',
+};
+
+/** Human wording for review reasons and flags stored as codes. */
+export function describeReason(code: string): string {
+  const [kind, detail] = code.split(':');
+  const known: Record<string, string> = {
+    no_valid_evidence: 'No quote from the conversation supports this.',
+    empty_value: 'The value was empty.',
+    evidence_in_suspected_injection: 'Only supported by text that tries to instruct the model.',
+    suspected_prompt_injection: 'The conversation contains text that tries to instruct the model.',
+    evidence_reanchored: 'Some quotes were found at different positions than the model gave.',
+    validation_errors: 'Some model output failed validation and was removed.',
+    transcript_truncated: 'The conversation was too long; only its start and end were analysed.',
+  };
+  if (known[code]) return known[code];
+  if (kind?.startsWith('critic_')) return `Reviewer ${kind.slice(7)}: ${(detail ?? '').replaceAll('_', ' ')}.`;
+  return code.replaceAll('_', ' ');
+}

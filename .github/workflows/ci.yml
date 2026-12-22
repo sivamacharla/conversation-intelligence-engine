@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector:0.8.1-pg17
@@ -31,11 +31,23 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      redis:
+        # Redis's default policy is noeviction, which BullMQ requires.
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
       DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5432/cie_test
       # Integration tests create and drop their own cie_test_run_* database through this connection.
       TEST_DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5432/cie_test
+      REDIS_URL: redis://127.0.0.1:6379
+      # Mock only: CI never calls a paid model provider and holds no provider credentials.
       LLM_PROVIDER: mock
     steps:
       - uses: actions/checkout@v7
@@ -47,7 +59,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # API (PostgreSQL) and worker (PostgreSQL + Redis) integration tests.
       - run: pnpm test:integration
+      - name: Mock evaluation (invariants gate; accuracy is reported, not claimed)
+        run: pnpm eval:check
+      - name: Keep the evaluation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mock-eval
+          path: eval-results/
+          retention-days: 30
+          if-no-files-found: error
       - run: pnpm build
       # Browser tests: Playwright's own Chromium on Ubuntu (locally the default is the installed Edge).
       # They start their own API and web server against a throwaway database on the same service.

@@ -9,7 +9,9 @@ describe('loadConfig', () => {
     expect(config.demoLoginEnabled).toBe(false);
     expect(config.host).toBe('127.0.0.1');
     expect(config.llmProvider).toBe('mock');
-    expect(config.rateLimit).toEqual({ globalPerMin: 300, uploadsPerMin: 10, loginsPerMin: 20 });
+    // M2 added the analysis-run limit; every default is still asserted.
+    expect(config.rateLimit).toEqual({ globalPerMin: 300, uploadsPerMin: 10, loginsPerMin: 20, analysisRunsPerMin: 10 });
+    expect(config.llm).toEqual({ provider: 'mock', model: 'mock-rules-v1' });
   });
 
   it('refuses demo login in production', () => {
@@ -27,6 +29,18 @@ describe('loadConfig', () => {
     expect(message).toMatch(/API_PORT/);
     expect(message).toMatch(/LLM_PROVIDER/);
     expect(message).not.toContain('secret-password');
+  });
+
+  it('accepts a real provider only when fully configured, and never echoes its key', () => {
+    let message = '';
+    try {
+      loadConfig({ ...base, LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-live-should-not-leak' });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/OPENAI_MODEL/);
+    expect(message).not.toContain('sk-live-should-not-leak');
+    expect(loadConfig({ ...base, LLM_PROVIDER: 'bedrock', BEDROCK_REGION: 'us-east-1', BEDROCK_MODEL_ID: 'configured-id' }).llm).toEqual({ provider: 'bedrock', model: 'configured-id' });
   });
 
   it('requires DATABASE_URL and parses origins and limits', () => {

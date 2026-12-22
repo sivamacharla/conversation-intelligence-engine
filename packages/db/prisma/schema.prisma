@@ -74,6 +74,14 @@ model Organization {
   segments      TranscriptSegment[]
   runs          AgentRun[]
   tasks         AgentTask[]
+  taxonomies    TaxonomyVersion[]
+  topics        Topic[]
+  extractions   Extraction[]
+  evidence      EvidenceSpan[]
+  assignments   TopicAssignment[]
+  llmCalls      LlmCall[]
+  evaluations   EvaluationResult[]
+  outboxEvents  OutboxEvent[]
 
   @@map("organizations")
 }
@@ -129,41 +137,41 @@ model Session {
 }
 
 model IngestionBatch {
-  id               String               @id @default(uuid()) @db.Uuid
-  organizationId   String               @map("organization_id") @db.Uuid
-  createdByUserId  String?              @map("created_by_user_id") @db.Uuid
-  status           IngestionBatchStatus @default(received)
-  format           InputFormat?
-  fileName         String?              @map("file_name") @db.VarChar(255)
-  byteSize         Int                  @default(0) @map("byte_size")
-  fileSha256       String?              @map("file_sha256") @db.Char(64)
-  idempotencyKey   String?              @map("idempotency_key") @db.VarChar(128)
+  id                       String               @id @default(uuid()) @db.Uuid
+  organizationId           String               @map("organization_id") @db.Uuid
+  createdByUserId          String?              @map("created_by_user_id") @db.Uuid
+  status                   IngestionBatchStatus @default(received)
+  format                   InputFormat?
+  fileName                 String?              @map("file_name") @db.VarChar(255)
+  byteSize                 Int                  @default(0) @map("byte_size")
+  fileSha256               String?              @map("file_sha256") @db.Char(64)
+  idempotencyKey           String?              @map("idempotency_key") @db.VarChar(128)
   /// The key this batch held before a retry took it over (see retryOf).
-  supersededIdempotencyKey String?      @map("superseded_idempotency_key") @db.VarChar(128)
+  supersededIdempotencyKey String?              @map("superseded_idempotency_key") @db.VarChar(128)
   /// SHA-256 of the first 64 KiB of the upload, recorded early so an interrupted upload can be compared on retry.
-  headSha256       String?              @map("head_sha256") @db.Char(64)
+  headSha256               String?              @map("head_sha256") @db.Char(64)
   /// Bytes of the upload the server had received when the counters were last committed, and the
   /// SHA-256 of exactly those bytes. A retry of an interrupted upload must match all of them.
-  receivedBytes    Int                  @default(0) @map("received_bytes")
-  receivedSha256   String?              @map("received_sha256") @db.Char(64)
+  receivedBytes            Int                  @default(0) @map("received_bytes")
+  receivedSha256           String?              @map("received_sha256") @db.Char(64)
   /// Renewed by the process ingesting the batch; a stale value means that process stopped.
-  heartbeatAt      DateTime?            @map("heartbeat_at") @db.Timestamptz(3)
-  retryOfBatchId   String?              @map("retry_of_batch_id") @db.Uuid
-  totalRows        Int                  @default(0) @map("total_rows")
-  acceptedCount    Int                  @default(0) @map("accepted_count")
-  duplicateCount   Int                  @default(0) @map("duplicate_count")
-  rejectedCount    Int                  @default(0) @map("rejected_count")
-  segmentCount     Int                  @default(0) @map("segment_count")
-  redactionCounts  Json                 @default("{}") @map("redaction_counts")
-  errorCode        String?              @map("error_code") @db.VarChar(64)
-  errorMessage     String?              @map("error_message") @db.VarChar(500)
-  schemaVersion    String               @map("schema_version") @db.VarChar(32)
-  parserVersion    String               @map("parser_version") @db.VarChar(32)
-  redactionVersion String               @map("redaction_version") @db.VarChar(32)
-  startedAt        DateTime?            @map("started_at") @db.Timestamptz(3)
-  completedAt      DateTime?            @map("completed_at") @db.Timestamptz(3)
-  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  heartbeatAt              DateTime?            @map("heartbeat_at") @db.Timestamptz(3)
+  retryOfBatchId           String?              @map("retry_of_batch_id") @db.Uuid
+  totalRows                Int                  @default(0) @map("total_rows")
+  acceptedCount            Int                  @default(0) @map("accepted_count")
+  duplicateCount           Int                  @default(0) @map("duplicate_count")
+  rejectedCount            Int                  @default(0) @map("rejected_count")
+  segmentCount             Int                  @default(0) @map("segment_count")
+  redactionCounts          Json                 @default("{}") @map("redaction_counts")
+  errorCode                String?              @map("error_code") @db.VarChar(64)
+  errorMessage             String?              @map("error_message") @db.VarChar(500)
+  schemaVersion            String               @map("schema_version") @db.VarChar(32)
+  parserVersion            String               @map("parser_version") @db.VarChar(32)
+  redactionVersion         String               @map("redaction_version") @db.VarChar(32)
+  startedAt                DateTime?            @map("started_at") @db.Timestamptz(3)
+  completedAt              DateTime?            @map("completed_at") @db.Timestamptz(3)
+  createdAt                DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   organization  Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   createdBy     User?                @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
@@ -227,6 +235,9 @@ model Conversation {
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   batch        IngestionBatch      @relation(fields: [batchId, organizationId], references: [id, organizationId])
   segments     TranscriptSegment[]
+  extractions  Extraction[]
+  evidence     EvidenceSpan[]
+  assignments  TopicAssignment[]
 
   @@unique([organizationId, externalId])
   @@unique([id, organizationId])
@@ -254,37 +265,49 @@ model TranscriptSegment {
   redactions     Json?
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  conversation Conversation @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversation Conversation   @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  evidence     EvidenceSpan[]
 
   @@unique([conversationId, segmentIndex])
+  @@unique([id, organizationId])
   @@index([organizationId, conversationId])
   @@map("transcript_segments")
 }
 
 /// Durable run state. The worker that drives runs arrives in milestone 2.
 model AgentRun {
-  id              String         @id @default(uuid()) @db.Uuid
-  organizationId  String         @map("organization_id") @db.Uuid
-  batchId         String?        @map("batch_id") @db.Uuid
-  createdByUserId String?        @map("created_by_user_id") @db.Uuid
-  kind            String         @db.VarChar(64)
-  status          AgentRunStatus @default(queued)
-  idempotencyKey  String         @map("idempotency_key") @db.VarChar(128)
-  config          Json           @default("{}")
-  errorCode       String?        @map("error_code") @db.VarChar(64)
-  errorMessage    String?        @map("error_message") @db.VarChar(500)
-  schemaVersion   String         @map("schema_version") @db.VarChar(32)
-  startedAt       DateTime?      @map("started_at") @db.Timestamptz(3)
-  finishedAt      DateTime?      @map("finished_at") @db.Timestamptz(3)
-  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String         @id @default(uuid()) @db.Uuid
+  organizationId    String         @map("organization_id") @db.Uuid
+  batchId           String?        @map("batch_id") @db.Uuid
+  createdByUserId   String?        @map("created_by_user_id") @db.Uuid
+  kind              String         @db.VarChar(64)
+  status            AgentRunStatus @default(queued)
+  idempotencyKey    String         @map("idempotency_key") @db.VarChar(128)
+  config            Json           @default("{}")
+  errorCode         String?        @map("error_code") @db.VarChar(64)
+  errorMessage      String?        @map("error_message") @db.VarChar(500)
+  schemaVersion     String         @map("schema_version") @db.VarChar(32)
+  /// Aggregates written when the run finishes (topic counts, coverage, failures). NULL until then.
+  summary           Json?
+  /// Budget counters, updated atomically by every worker: requests sent and tokens held or used.
+  llmRequests       Int            @default(0) @map("llm_requests")
+  llmTokens         Int            @default(0) @map("llm_tokens")
+  cancelRequestedAt DateTime?      @map("cancel_requested_at") @db.Timestamptz(3)
+  startedAt         DateTime?      @map("started_at") @db.Timestamptz(3)
+  finishedAt        DateTime?      @map("finished_at") @db.Timestamptz(3)
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   // Composite key: a run can only reference a batch in its own organization.
-  batch        IngestionBatch? @relation(fields: [batchId, organizationId], references: [id, organizationId], onDelete: Restrict)
-  createdBy    User?           @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  batch        IngestionBatch?    @relation(fields: [batchId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  createdBy    User?              @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
   tasks        AgentTask[]
+  taxonomies   TaxonomyVersion[]
+  extractions  Extraction[]
+  llmCalls     LlmCall[]
+  evaluations  EvaluationResult[]
 
   @@unique([id, organizationId])
   @@unique([organizationId, idempotencyKey])
@@ -316,9 +339,205 @@ model AgentTask {
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   run          AgentRun     @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  llmCalls     LlmCall[]
 
+  @@unique([id, organizationId])
   @@unique([organizationId, idempotencyKey])
   @@index([runId, status])
   @@index([organizationId, status, createdAt])
   @@map("agent_tasks")
+}
+
+enum TaxonomyStatus {
+  active
+  retired
+}
+
+enum ExtractionStatus {
+  accepted
+  needs_review
+}
+
+/// A topic taxonomy. Versions are immutable: a new discovery creates a new version.
+model TaxonomyVersion {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @map("organization_id") @db.Uuid
+  runId          String?        @map("run_id") @db.Uuid
+  version        Int
+  status         TaxonomyStatus @default(active)
+  source         String         @db.VarChar(32)
+  sampleSize     Int            @map("sample_size")
+  /// Share of sampled conversations cited as evidence by a kept topic.
+  sampleCoverage Float?         @map("sample_coverage")
+  strata         Json           @default("[]")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          AgentRun?    @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  topics       Topic[]
+  extractions  Extraction[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, version])
+  @@unique([runId])
+  @@map("taxonomy_versions")
+}
+
+model Topic {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @map("organization_id") @db.Uuid
+  taxonomyVersionId String   @map("taxonomy_version_id") @db.Uuid
+  key               String   @db.VarChar(50)
+  label             String   @db.VarChar(80)
+  description       String   @db.VarChar(300)
+  /// What the discovery model said; the deterministic trend flag is in the run summary.
+  proposedEmerging  Boolean  @default(false) @map("proposed_emerging")
+  /// Discovery evidence: [{ conversationId, segmentId }].
+  evidence          Json     @default("[]")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  taxonomy     TaxonomyVersion   @relation(fields: [taxonomyVersionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  assignments  TopicAssignment[]
+
+  @@unique([id, organizationId])
+  @@unique([taxonomyVersionId, key])
+  @@map("topics")
+}
+
+/// One conversation's validated extraction within one run.
+model Extraction {
+  id                String           @id @default(uuid()) @db.Uuid
+  organizationId    String           @map("organization_id") @db.Uuid
+  runId             String           @map("run_id") @db.Uuid
+  conversationId    String           @map("conversation_id") @db.Uuid
+  taxonomyVersionId String           @map("taxonomy_version_id") @db.Uuid
+  schemaVersion     String           @map("schema_version") @db.VarChar(32)
+  status            ExtractionStatus
+  /// Per field: { status, value, review, reasons, critic }. Evidence is in evidence_spans.
+  fields            Json
+  confidence        Float
+  support           Float
+  rounds            Int
+  modelCalls        Int              @map("model_calls")
+  flags             String[]         @default([])
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          AgentRun          @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  conversation Conversation      @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  taxonomy     TaxonomyVersion   @relation(fields: [taxonomyVersionId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  evidence     EvidenceSpan[]
+  assignments  TopicAssignment[]
+
+  @@unique([id, organizationId])
+  @@unique([runId, conversationId])
+  @@index([organizationId, conversationId, createdAt])
+  @@map("extractions")
+}
+
+/// An exact quote backing one extracted field: transcript_segments.text.slice(start, end) = quote.
+model EvidenceSpan {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  extractionId   String   @map("extraction_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  segmentId      String   @map("segment_id") @db.Uuid
+  field          String   @db.VarChar(32)
+  start          Int
+  end            Int
+  quote          String   @db.VarChar(1500)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  extraction   Extraction        @relation(fields: [extractionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  conversation Conversation      @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  segment      TranscriptSegment @relation(fields: [segmentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([extractionId])
+  @@index([organizationId, segmentId])
+  @@map("evidence_spans")
+}
+
+model TopicAssignment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  extractionId   String   @map("extraction_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  topicId        String   @map("topic_id") @db.Uuid
+  /// 0 = primary topic.
+  rank           Int
+  confidence     Float
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  extraction   Extraction   @relation(fields: [extractionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  topic        Topic        @relation(fields: [topicId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([extractionId, topicId])
+  @@index([organizationId, topicId, rank])
+  @@map("topic_assignments")
+}
+
+/// Metadata of every provider request. Prompts and answers are never stored.
+model LlmCall {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  runId          String   @map("run_id") @db.Uuid
+  taskId         String?  @map("task_id") @db.Uuid
+  purpose        String   @db.VarChar(64)
+  provider       String   @db.VarChar(32)
+  model          String   @db.VarChar(128)
+  status         String   @db.VarChar(16)
+  errorKind      String?  @map("error_kind") @db.VarChar(32)
+  inputTokens    Int      @map("input_tokens")
+  outputTokens   Int      @map("output_tokens")
+  estimatedUsage Boolean  @map("estimated_usage")
+  latencyMs      Int      @map("latency_ms")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          AgentRun     @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  task         AgentTask?   @relation(fields: [taskId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([runId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("llm_calls")
+}
+
+model EvaluationResult {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  suite          String   @db.VarChar(64)
+  metric         String   @db.VarChar(64)
+  value          Float
+  details        Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          AgentRun?    @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([organizationId, suite, createdAt])
+  @@map("evaluation_results")
+}
+
+/// Transactional outbox: rows are written in the same transaction as the state change they
+/// announce, then published to the queue by the relay. Delivery is at least once.
+model OutboxEvent {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  topic          String    @db.VarChar(64)
+  payload        Json
+  availableAt    DateTime  @default(now()) @map("available_at") @db.Timestamptz(3)
+  publishedAt    DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts       Int       @default(0)
+  lastError      String?   @map("last_error") @db.VarChar(200)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([publishedAt, availableAt])
+  @@map("outbox_events")
 }

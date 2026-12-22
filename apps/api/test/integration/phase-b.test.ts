@@ -4,7 +4,7 @@
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -345,11 +345,22 @@ describe('B-migrate: re-redaction and an upgrade over populated data', () => {
 
       deploy(join(dbRoot, 'prisma/schema.prisma'));
       const applied = await client.$queryRaw<Array<{ migration_name: string }>>`SELECT migration_name FROM _prisma_migrations ORDER BY migration_name`;
-      expect(applied.map((m) => m.migration_name)).toHaveLength(5);
+      // Every committed migration applied on top of the old data, in order.
+      const committed = readdirSync(join(dbRoot, 'prisma/migrations')).filter((m) => /^\d{14}_/.test(m)).sort();
+      expect(committed.length).toBeGreaterThanOrEqual(6);
+      expect(applied.map((m) => m.migration_name)).toEqual(committed);
+      // Milestone 2 tables exist, empty, and the legacy run columns got their defaults.
+      expect(await client.extraction.count()).toBe(0);
+      expect(await client.outboxEvent.count()).toBe(0);
+      expect(await client.agentRun.count()).toBe(0);
       const batch = await client.ingestionBatch.findUniqueOrThrow({ where: { id: '22222222-2222-4222-8222-222222222222' } });
       expect(batch).toMatchObject({ status: 'completed', receivedBytes: 0, receivedSha256: null, headSha256: null, heartbeatAt: null, retryOfBatchId: null });
       const segment = await client.transcriptSegment.findUniqueOrThrow({ where: { id: '44444444-4444-4444-8444-444444444444' } });
       expect(segment.redactions).toBeNull();
+      // A run row written in the old shape gets the new budget counters with their defaults.
+      await client.$executeRawUnsafe(`INSERT INTO agent_runs (id, organization_id, kind, idempotency_key, schema_version, updated_at, config)
+        VALUES ('55555555-5555-4555-8555-555555555555', '11111111-1111-4111-8111-111111111111', 'analysis', 'legacy-key-01', 'analysis.v1', now(), '{}')`);
+      expect((await client.agentRun.findUniqueOrThrow({ where: { id: '55555555-5555-4555-8555-555555555555' } })).llmRequests).toBe(0);
       // The old rows can be brought up to the current redaction rules.
       expect(await reredactConversations(client)).toMatchObject({ scanned: 1, changed: 1, added: { PHONE: 1 } });
       expect((await client.conversation.findUniqueOrThrow({ where: { id: '33333333-3333-4333-8333-333333333333' } })).transcriptText).toBe('call [PHONE]');

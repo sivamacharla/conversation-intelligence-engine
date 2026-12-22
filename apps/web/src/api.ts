@@ -1,14 +1,21 @@
 import {
+  AnalysisRunDetailDto,
+  AnalysisRunDto,
   ConversationDetailDto,
   ConversationFacetsDto,
   ConversationSummaryDto,
   DemoUserDto,
+  ExtractionDto,
   IngestionBatchDto,
   IngestionLimitsDto,
   IngestionRejectionDto,
   MeDto,
   pageSchema,
+  TaxonomyDetailDto,
+  TaxonomyDto,
+  TopicConversationDto,
   UploadResultDto,
+  type CreateAnalysisRunBody,
 } from '@cie/contracts';
 import { z } from 'zod';
 
@@ -59,7 +66,7 @@ function parseBody<T>(schema: z.ZodType<T>, body: unknown, status: number, reque
 }
 
 /** Cookie session; mutations carry the client header the API uses as its CSRF check. */
-async function request<T>(method: 'GET' | 'POST', path: string, schema: z.ZodType<T> | null, body?: unknown): Promise<T> {
+async function request<T>(method: 'GET' | 'POST', path: string, schema: z.ZodType<T> | null, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -69,6 +76,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, schema: z.ZodTyp
         accept: 'application/json',
         ...(method === 'POST' ? { 'x-cie-client': 'web' } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...extraHeaders,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -92,6 +100,12 @@ const DemoUsersResponse = z.object({ items: z.array(DemoUserDto) });
 const BatchPage = pageSchema(IngestionBatchDto);
 const RejectionPage = pageSchema(IngestionRejectionDto);
 const ConversationPage = pageSchema(ConversationSummaryDto);
+const RunPage = pageSchema(AnalysisRunDto);
+const TaxonomyPage = pageSchema(TaxonomyDto);
+const TopicConversationPage = pageSchema(TopicConversationDto);
+const StartRunResponse = z.object({ run: AnalysisRunDetailDto, replayed: z.boolean() });
+/** What the start form sends; the server fills in defaults. */
+export type StartRunInput = Omit<CreateAnalysisRunBody, 'options' | 'budget'> & { options?: Partial<CreateAnalysisRunBody['options']>; budget?: Partial<CreateAnalysisRunBody['budget']> };
 
 export function qs(params: Record<string, string | number | undefined | null>): string {
   const search = new URLSearchParams();
@@ -114,6 +128,16 @@ export const api = {
     request('GET', `/v1/conversations${qs({ ...filters, limit: 25, cursor })}`, ConversationPage),
   facets: (batchId?: string) => request('GET', `/v1/conversations/facets${qs({ batchId })}`, ConversationFacetsDto),
   conversation: (id: string) => request('GET', `/v1/conversations/${encodeURIComponent(id)}`, ConversationDetailDto),
+  analysisRuns: (cursor?: string) => request('GET', `/v1/analysis/runs${qs({ limit: 20, cursor })}`, RunPage),
+  analysisRun: (id: string) => request('GET', `/v1/analysis/runs/${encodeURIComponent(id)}`, AnalysisRunDetailDto),
+  /** The key is reused when the same submission is retried, so a lost response cannot start a second run. */
+  startRun: (body: StartRunInput, idempotencyKey: string) => request('POST', '/v1/analysis/runs', StartRunResponse, body, { 'idempotency-key': idempotencyKey }),
+  cancelRun: (id: string) => request('POST', `/v1/analysis/runs/${encodeURIComponent(id)}/cancel`, AnalysisRunDetailDto, {}),
+  taxonomies: (cursor?: string) => request('GET', `/v1/analysis/taxonomies${qs({ limit: 20, cursor })}`, TaxonomyPage),
+  taxonomy: (id: string) => request('GET', `/v1/analysis/taxonomies/${encodeURIComponent(id)}`, TaxonomyDetailDto),
+  topicConversations: (topicId: string, cursor?: string) =>
+    request('GET', `/v1/analysis/topics/${encodeURIComponent(topicId)}/conversations${qs({ limit: 25, cursor })}`, TopicConversationPage),
+  extraction: (conversationId: string) => request('GET', `/v1/analysis/conversations/${encodeURIComponent(conversationId)}/extraction`, ExtractionDto),
 };
 
 export interface ConversationFilters {

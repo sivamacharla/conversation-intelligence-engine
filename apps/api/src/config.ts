@@ -1,4 +1,5 @@
 import { DEFAULT_LIMITS, type IngestionLimits } from '@cie/ingestion';
+import { describeProvider, providerConfigFromEnv, type ProviderConfig } from '@cie/providers';
 import { z } from 'zod';
 
 const Env = z.object({
@@ -20,7 +21,7 @@ const Env = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(300),
   RATE_LIMIT_UPLOADS_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(10),
   RATE_LIMIT_LOGINS_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(20),
-  LLM_PROVIDER: z.enum(['mock']).default('mock'),
+  RATE_LIMIT_ANALYSIS_RUNS_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(10),
 });
 
 export interface AppConfig {
@@ -35,16 +36,25 @@ export interface AppConfig {
   ingest: IngestionLimits;
   ingestLeaseMs: number;
   idempotencyWaitMs: number;
-  rateLimit: { globalPerMin: number; uploadsPerMin: number; loginsPerMin: number };
-  llmProvider: 'mock';
+  rateLimit: { globalPerMin: number; uploadsPerMin: number; loginsPerMin: number; analysisRunsPerMin: number };
+  /** The provider new analysis runs are created for. The API never calls it; workers do. */
+  llmProvider: ProviderConfig['provider'];
+  llm: { provider: ProviderConfig['provider']; model: string };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = Env.safeParse(env);
-  if (!parsed.success) {
+  const problems = parsed.success ? [] : parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+  let llm: ProviderConfig | null = null;
+  try {
+    llm = providerConfigFromEnv(env);
+  } catch (error) {
+    // The provider check names missing variables only (never values); a Zod failure is summarised by path.
+    problems.push(error instanceof z.ZodError ? `LLM_PROVIDER: ${error.issues.map((i) => i.path.join('.')).join(', ')} invalid` : (error as Error).message);
+  }
+  if (!parsed.success || !llm) {
     // Report which variables are wrong, never their values.
-    const problems = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    throw new Error(`Invalid configuration: ${problems}`);
+    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
   }
   const e = parsed.data;
   const demoLoginEnabled = e.DEMO_LOGIN_ENABLED === 'true';
@@ -63,7 +73,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ingest: { ...DEFAULT_LIMITS, maxUploadBytes: e.INGEST_MAX_UPLOAD_BYTES, maxRows: e.INGEST_MAX_ROWS },
     ingestLeaseMs: e.INGEST_LEASE_SECONDS * 1000,
     idempotencyWaitMs: e.INGEST_IDEMPOTENCY_WAIT_MS,
-    rateLimit: { globalPerMin: e.RATE_LIMIT_MAX, uploadsPerMin: e.RATE_LIMIT_UPLOADS_PER_MIN, loginsPerMin: e.RATE_LIMIT_LOGINS_PER_MIN },
-    llmProvider: e.LLM_PROVIDER,
+    rateLimit: { globalPerMin: e.RATE_LIMIT_MAX, uploadsPerMin: e.RATE_LIMIT_UPLOADS_PER_MIN, loginsPerMin: e.RATE_LIMIT_LOGINS_PER_MIN, analysisRunsPerMin: e.RATE_LIMIT_ANALYSIS_RUNS_PER_MIN },
+    llmProvider: llm.provider,
+    llm: describeProvider(llm),
   };
 }

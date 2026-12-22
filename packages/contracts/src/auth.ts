@@ -9,6 +9,11 @@ export const PERMISSIONS = {
   'ingestion:create': ['admin', 'analyst'],
   'ingestion:read': ['admin', 'analyst', 'approver', 'viewer'],
   'conversation:read': ['admin', 'analyst', 'approver', 'viewer'],
+  /** Start or cancel analysis runs. Runs may call a paid model provider, so viewers cannot. */
+  'analysis:run': ['admin', 'analyst'],
+  'analysis:read': ['admin', 'analyst', 'approver', 'viewer'],
+  /** Replay dead-lettered tasks. */
+  'analysis:admin': ['admin'],
 } as const satisfies Record<string, readonly Role[]>;
 export type Permission = keyof typeof PERMISSIONS;
 
