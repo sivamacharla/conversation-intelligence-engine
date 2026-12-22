@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router';
 import { api, type ConversationFilters } from '../api';
 import { Empty, ErrorState, Loading, RedactedText } from '../components/States';
 import { dayToIso, formatDateTime, totalRedactions } from '../format';
+import { useOrgKey } from '../session';
 
 const FILTER_KEYS = ['batchId', 'product', 'region', 'team', 'from', 'to', 'q'] as const;
 
@@ -31,10 +32,11 @@ export function ConversationsPage() {
   const [search, setSearch] = useState(filters.q ?? '');
   useEffect(() => setSearch(filters.q ?? ''), [filters.q]);
 
-  const facets = useQuery({ queryKey: ['facets', filters.batchId], queryFn: () => api.facets(filters.batchId) });
+  const key = useOrgKey();
+  const facets = useQuery({ queryKey: key('facets', filters.batchId), queryFn: () => api.facets(filters.batchId) });
   const apiFilters = toApiFilters(filters);
   const list = useInfiniteQuery({
-    queryKey: ['conversations', apiFilters],
+    queryKey: key('conversations', apiFilters),
     queryFn: ({ pageParam }) => api.conversations(apiFilters, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,

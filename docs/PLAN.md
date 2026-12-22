@@ -37,18 +37,22 @@ company. All transcript data is synthetic.
 
 ### Milestone 2: Custom AI engine
 
-- Provider contract plus a deterministic mock provider (clearly labelled), with an opt-in OpenAI adapter
-  and an optional Bedrock adapter behind the same contract. Hard budgets, and no secrets in logs.
-- Agent runtime: `Agent<I,O>`, `AgentContext`, a registry, and a bounded orchestrator (DAG over a
-  persisted state machine).
-- Discovery agent (stratified sampling, bounded batches, deterministic topic merge, versioned taxonomy).
-- Extraction agent (schema-validated fields with exact evidence spans).
-- Critic (deterministic span verification plus semantic pass/fail/uncertain, bounded re-extraction).
-- Redis and BullMQ worker, a transactional outbox, idempotency keys, leases, and a dead-letter queue
-  with replay.
-- Move large-batch ingestion off the HTTP path into the worker.
-- API: `POST /v1/runs`, `GET /v1/runs/:id` (stage counts and errors), topics.
-- OpenTelemetry tracing for API, queue, stages and LLM calls.
+- [x] Provider contract plus a deterministic mock provider (clearly labelled), with an opt-in OpenAI adapter
+      and an optional Bedrock adapter behind the same contract. Hard budgets, and no secrets in logs.
+      (The OpenAI and Bedrock adapters are tested against fakes only.)
+- [x] Agent runtime: typed agent definitions, a registry, deterministic review, bounded repair; a fixed
+      two-stage workflow over persisted runs and tasks.
+- [x] Discovery agent (stratified sampling, bounded batches, deterministic topic merge, versioned taxonomy).
+- [x] Extraction agent (schema-validated fields with exact evidence spans).
+- [x] Critic (deterministic span verification plus pass/fail/uncertain, bounded re-extraction).
+- [x] Redis and BullMQ worker, a transactional outbox, idempotency keys, leases, and a dead-letter state
+      with replay.
+- [ ] Move large-batch ingestion off the HTTP path into the worker. **Not done.**
+- [x] API: `POST /v1/analysis/runs`, run detail with stage counts and errors, taxonomies, topics, extractions.
+- [~] OpenTelemetry: spans for agent steps and LLM calls through `@opentelemetry/api`. API and queue
+      spans, an SDK and an exporter are **not done**.
+- [x] Mock evaluation (`pnpm eval:check`), AI-security and adversarial tests, property tests, fuzzing,
+      mutation testing (Stryker, agents package).
 
 ### Milestone 3: Intelligence and product
 
@@ -61,7 +65,7 @@ company. All transcript data is synthetic.
 
 ### Milestone 4: Production readiness
 
-- Playwright E2E, fault-injection tests, gold evaluation set and harness (`pnpm eval:mock`).
+- Gold evaluation set with human labels (the mock harness exists; Playwright E2E and fault-injection tests already exist).
 - Controlled 10,000-conversation mock benchmark (`pnpm benchmark:mock`) with recorded machine specs.
 - Cost and latency instrumentation, profiling, reproducible Docker setup for all processes, and complete docs.
 - Optional: audio transcription through a provider interface, and AWS deployment documentation
@@ -72,7 +76,7 @@ company. All transcript data is synthetic.
 | Milestone | Entities |
 | --- | --- |
 | 1 | Organization, User, Membership, Session, IngestionBatch, IngestionRejection, Conversation, TranscriptSegment, AgentRun, AgentTask |
-| 2 | OutboxEvent, LlmCall, Topic, TopicAssignment, Extraction, EvidenceSpan |
+| 2 | TaxonomyVersion, Topic, TopicAssignment, Extraction, EvidenceSpan, LlmCall, EvaluationResult, OutboxEvent |
 | 3 | Insight, ActionProposal, Approval, ActionExecution, Feedback |
 
 Entities arrive with the milestone that uses them, so every table has code and tests behind it.
@@ -86,4 +90,6 @@ foundation. The worker that drives them arrives in milestone 2.
 | `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` | M1 |
 | `pnpm test:integration` (needs Docker Postgres) | M1 |
 | `pnpm audit:deps` | M1 |
-| `pnpm test:e2e`, `pnpm eval:mock`, `pnpm benchmark:mock` | M4 (planned) |
+| `pnpm test:e2e` | M1 remediation |
+| `pnpm eval`, `pnpm eval:check`, `pnpm worker`, `pnpm worker:drain`, `pnpm --filter @cie/agents mutation` | M2 |
+| `pnpm benchmark:mock` | M4 (planned) |

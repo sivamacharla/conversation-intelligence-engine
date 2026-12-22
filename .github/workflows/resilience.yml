@@ -1,0 +1,63 @@
+name: resilience
+
+# Bounded load, recovery and container-restart tests. Separate from ci because they are slow and
+# restart the database and queue containers. Run by hand or weekly; never on every push.
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_runs:
+        description: Cases per property in the fuzz/property suites
+        default: '2000'
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: resilience-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resilience:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+      # CI-only placeholders for throwaway containers started by docker compose below, not secrets.
+      POSTGRES_PASSWORD: cie_ci_only
+      DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5442/cie
+      TEST_DATABASE_URL: postgresql://cie:cie_ci_only@127.0.0.1:5442/cie_test
+      REDIS_URL: redis://127.0.0.1:6390
+      LLM_PROVIDER: mock
+      CIE_DB_RESTART_TEST: '1'
+      CIE_REDIS_RESTART_TEST: '1'
+      CIE_FUZZ_RUNS: ${{ inputs.fuzz_runs || '2000' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      # Named containers (cie-postgres-1, cie-redis-1), so the restart tests can restart them.
+      - run: docker compose up -d --wait
+      - name: Load, profile and PostgreSQL restart tests
+        run: pnpm test:load 2>&1 | tee load-output.txt
+      - name: Redis restart during a run
+        run: pnpm --filter @cie/worker exec vitest run --config vitest.integration.config.ts test/integration/redis-restart.test.ts
+      - name: Long property and fuzz runs
+        run: |
+          pnpm --filter @cie/ingestion exec vitest run test/property.test.ts
+          pnpm --filter @cie/agents exec vitest run test/property.test.ts
+          pnpm --filter @cie/contracts exec vitest run test/property.test.ts
+      - name: Keep load metrics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: load-metrics
+          path: load-output.txt
+          retention-days: 30
+          if-no-files-found: ignore
+      - if: always()
+        run: docker compose down -v

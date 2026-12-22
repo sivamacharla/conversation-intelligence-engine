@@ -15,3 +15,5 @@ export {
 } from './synthetic/generate';
 export { Rng } from './synthetic/prng';
 export { PRODUCTS, TOPICS } from './synthetic/catalog';
+export { checkReport, EVAL_VERSION, MOCK_DISCLAIMER, runFaultSuite, runMockEval, type EvalOptions, type EvalReport } from './eval/run';
+export { labelledViews, type LabelledConversation } from './eval/views';

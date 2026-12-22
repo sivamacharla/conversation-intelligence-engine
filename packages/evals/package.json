@@ -3,19 +3,22 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Seeded synthetic transcript generator with ground-truth labels. Scoring arrives in milestone 4.",
+  "description": "Seeded synthetic transcript generator with ground-truth labels, and the mock-mode evaluation harness.",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval": "tsx src/eval/cli.ts"
   },
   "dependencies": {
+    "@cie/agents": "workspace:*",
+    "@cie/ingestion": "workspace:*",
+    "@cie/providers": "workspace:*",
     "luxon": "3.7.2"
   },
   "devDependencies": {
-    "@cie/ingestion": "workspace:*",
     "@types/luxon": "3.7.6"
   }
 }

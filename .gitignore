@@ -14,5 +14,8 @@ coverage/
 fixtures/generated/
 
 # Test artefacts
+eval-results/
 test-results/
 playwright-report/
+.stryker-tmp/
+reports/

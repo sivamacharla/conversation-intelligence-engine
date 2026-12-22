@@ -51,22 +51,27 @@ export async function reconcileStaleBatches(prisma: PrismaClient, options: { lea
 export function startReconciler(
   prisma: PrismaClient,
   options: { leaseMs: number; intervalMs: number; onReconciled?: (ids: string[]) => void; onError?: (error: unknown) => void },
-): { stop: () => void } {
-  let running = false;
+): { stop: () => Promise<void> } {
+  let inFlight: Promise<void> | null = null;
   const tick = () => {
-    if (running) return;
-    running = true;
-    reconcileStaleBatches(prisma, { leaseMs: options.leaseMs })
+    if (inFlight) return;
+    inFlight = reconcileStaleBatches(prisma, { leaseMs: options.leaseMs })
       .then((ids) => {
         if (ids.length) options.onReconciled?.(ids);
       })
       .catch((error: unknown) => options.onError?.(error))
       .finally(() => {
-        running = false;
+        inFlight = null;
       });
   };
   tick();
   const timer = setInterval(tick, options.intervalMs);
   timer.unref();
-  return { stop: () => clearInterval(timer) };
+  // Resolves once a run that is in progress has finished, so a caller can close the client after it.
+  return {
+    stop: async () => {
+      clearInterval(timer);
+      await inFlight;
+    },
+  };
 }

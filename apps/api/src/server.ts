@@ -7,8 +7,9 @@ import { loadConfig } from './config';
 async function main() {
   const config = loadConfig();
   const logger = createLogger({ name: 'cie-api', level: config.logLevel, scrub: scrubPii });
-  const prisma = createPrismaClient(config.databaseUrl, (level, message, target, sqlState) =>
-    logger[level]({ target, ...(sqlState ? { sqlState } : {}) }, message),
+  // Only a fixed category, the engine target and an allowlisted SQLSTATE are logged (N10).
+  const prisma = createPrismaClient(config.databaseUrl, (level, category, target, sqlState) =>
+    logger[level]({ target, category, ...(sqlState ? { sqlState } : {}) }, 'prisma event'),
   );
 
   const app = await buildApp({ config, prisma, logger });

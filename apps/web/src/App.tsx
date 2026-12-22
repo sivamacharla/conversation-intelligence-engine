@@ -1,10 +1,13 @@
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { ErrorState, Loading } from './components/States';
+import { AnalysisPage } from './pages/Analysis';
 import { BatchDetailPage } from './pages/BatchDetail';
 import { ConversationDetailPage } from './pages/ConversationDetail';
 import { ConversationsPage } from './pages/Conversations';
 import { IngestPage } from './pages/Ingest';
 import { LoginPage } from './pages/Login';
+import { RunDetailPage } from './pages/RunDetail';
+import { TaxonomyPage } from './pages/Taxonomy';
 import { useSession } from './session';
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -22,6 +25,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         <nav aria-label="Main">
           <NavLink to="/conversations">Conversations</NavLink>
           <NavLink to="/ingest">Ingestion</NavLink>
+          <NavLink to="/analysis">Analysis</NavLink>
         </nav>
         {me ? (
           <div className="who">
@@ -70,6 +74,9 @@ export function App() {
         <Route path="/conversations/:id" element={<ConversationDetailPage />} />
         <Route path="/ingest" element={<IngestPage />} />
         <Route path="/batches/:id" element={<BatchDetailPage />} />
+        <Route path="/analysis" element={<AnalysisPage />} />
+        <Route path="/analysis/runs/:id" element={<RunDetailPage />} />
+        <Route path="/analysis/taxonomies/:id" element={<TaxonomyPage />} />
         <Route path="*" element={<p>Page not found.</p>} />
       </Routes>
     </Shell>

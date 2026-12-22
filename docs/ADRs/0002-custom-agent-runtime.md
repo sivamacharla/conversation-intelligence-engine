@@ -1,6 +1,8 @@
 # ADR 0002: Custom agent runtime instead of LangChain or LangGraph
 
-- Status: accepted. The runtime is implemented in milestone 2; the persisted state model exists from milestone 1.
+- Status: accepted. Implemented in milestone 2 (`packages/agents`, `apps/worker`). Differences from
+  the plan below: agents have no tools or capabilities at all (the model returns one JSON object per
+  step), and the critic's bound is `criticRounds` (0-3) of regeneration for failed fields only.
 - Date: 2026-12-20
 
 ## Context

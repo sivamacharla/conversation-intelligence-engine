@@ -533,3 +533,35 @@ details summary {
 .user-button .right {
   align-items: flex-end;
 }
+
+/* Analysis (milestone 2) */
+.badge.run-queued, .badge.run-running { background: #e8f0fe; color: #1a4fb4; }
+.badge.run-succeeded { background: #e6f4ea; color: #1e6b34; }
+.badge.run-failed { background: #fdecea; color: #a12a1e; }
+.badge.run-cancelled { background: #eee; color: #444; }
+.badge.emerging { background: #fff4d6; color: #7a5200; }
+.badge.review-accepted { background: #e6f4ea; color: #1e6b34; }
+.badge.review-needs_review { background: #fff4d6; color: #7a5200; }
+.badge.review-rejected { background: #fdecea; color: #a12a1e; }
+fieldset.inline, div.inline { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; border: 0; padding: 0; margin: 0; }
+fieldset.inline legend { font-weight: 600; margin-bottom: 0.25rem; }
+div.inline label, form.stack > label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+div.inline input { width: 7rem; }
+ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.4rem; }
+.bar { display: inline-block; height: 0.55rem; width: calc(var(--share, 0) * 6rem); min-width: 2px; background: #5b7bd5; border-radius: 2px; vertical-align: middle; }
+.topic-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.25rem; }
+.topic { width: 100%; display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; border: 1px solid transparent; border-radius: 6px; background: none; text-align: left; cursor: pointer; font: inherit; }
+.topic:hover { background: #f3f5fa; }
+.topic.active { border-color: #5b7bd5; background: #eef2fc; }
+dl.fields { display: grid; gap: 0.75rem; margin: 0; }
+dl.fields .field { border-left: 3px solid #ccd; padding-left: 0.6rem; }
+dl.fields .field.review-needs_review { border-left-color: #d9a400; }
+dl.fields .field.review-rejected { border-left-color: #c0392b; }
+dl.fields dt { font-weight: 600; }
+dl.fields dd { margin: 0.2rem 0 0; }
+ul.reasons, ul.flags, ul.evidence { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.85rem; }
+ul.flags li.warning { color: #7a5200; font-weight: 600; }
+button.quote { background: none; border: 0; padding: 0; text-align: left; color: #1a4fb4; cursor: pointer; font: inherit; font-style: italic; }
+button.quote:hover, button.quote:focus-visible { text-decoration: underline; }
+mark.evidence { background: #ffe58a; outline: 2px solid #d9a400; border-radius: 2px; }
+.segment.focused { box-shadow: 0 0 0 2px #d9a400; border-radius: 6px; }

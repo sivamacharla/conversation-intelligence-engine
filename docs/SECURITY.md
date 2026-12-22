@@ -1,4 +1,4 @@
-# Security notes (milestone 1)
+# Security notes (milestones 1 and 2)
 
 This is a portfolio project running on synthetic data. The controls below are real and tested, but the
 system has not been externally reviewed. Do not load real customer data into it.
@@ -22,7 +22,12 @@ system has not been externally reviewed. Do not load real customer data into it.
 | Ambiguous input resolved silently | Duplicate JSON keys, duplicate CSV columns, invalid UTF-8, out-of-range or backward transcript times, nonexistent or ambiguous local times and contradictory offsets are rejected, not guessed | `remediation.test.ts` (D13-D17, PD1, PD3, PD4) |
 | Brute force or abuse | Per-IP rate limits: global, upload and login, all configurable | 429 test |
 | Demo login left on in production | Config refuses `DEMO_LOGIN_ENABLED=true` with `NODE_ENV=production`, and the default is off | `config.test.ts` |
-| Prompt injection in transcripts | No LLM runs in milestone 1. Transcript text is stored and displayed as data (React escapes it). Milestone 2 will add instruction/data separation and output validation | n/a yet |
+| Prompt injection in transcripts | The model gets no tools and causes no effects: it returns one JSON object, which code validates before storing anything. Transcript text goes only into an escaped data block marked untrusted. Every claim needs an exact quote from its own conversation; claims supported only by instruction-like text are held for review; the critic can only return codes | `packages/agents/test/security.test.ts`, agents and property tests, the eval fault suite, worker integration tests |
+| A model leaks or invents personal data | Model-written free text is redacted with the ingestion rules, links are replaced, quotes come from already-masked text | `security.test.ts`, eval metric `plantedPiiLeaks` (0), worker test greps stored output and logs |
+| Cross-tenant reads by the analysis worker | Tasks load conversations only with their own `organization_id`; evidence must cite the conversation's own segments; all new tables use composite tenant keys | worker test "tampered task", agent validator tests |
+| Runaway or unauthorised model spend | Mock is the default and needs no credentials. A real provider is used only when explicitly configured, never as a fallback. Runs on a real provider must state a budget; every request holds its worst case against the run budget atomically, across workers | provider, budget and worker budget tests |
+| Provider credentials in logs or errors | Provider errors carry fixed messages and HTTP status only; response bodies and headers are never copied. Config errors name variables, not values. Call logs store metadata only | provider tests (fake server returns the key in its body), config tests |
+| Duplicate or replayed queue messages | Compare-and-set claims, lease fencing on every commit, `UNIQUE (run_id, conversation_id)` | worker tests: duplicate delivery, 10 concurrent claims, lease takeover |
 | Secrets in repo | `.env` is git-ignored. `.env.example` holds only local placeholders. No API keys are required anywhere | manual review |
 
 ## What the redactor does not catch
@@ -56,6 +61,18 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 - **Unknown speaker labels are dropped.** They might be names. Recognised roles and `Speaker N`
   labels are kept.
 
+## AI-specific limits
+
+- **Injection detection is a heuristic.** Encoded or paraphrased instructions are not flagged
+  (tested and documented). Safety does not rest on detection: nothing a model returns can trigger an
+  action, and every accepted claim needs exact evidence and a critic pass.
+- **The critic is a model too.** With a real provider it can be wrong in either direction. Its
+  output is limited to verdict and reason codes, so it cannot relay instructions to the generator.
+- **Mock results are not model quality.** The mock's rules were written against the synthetic
+  generator; its evaluation scores show the pipeline works, not that any model would.
+- **OpenAI and Bedrock adapters are untested against the live services.** They are tested against a
+  local fake server and a fake SDK client. No paid request was made in this project.
+
 ## Known gaps
 
 - **Dependency audit.** `pnpm audit --prod` reports 2 high advisories, `effect` (GHSA-7589-6fvf-x4pw)
@@ -70,7 +87,7 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 - **No CSP for the web app.** Helmet's CSP covers API responses only. The Vite dev server sends no CSP,
   so a production web host would need one.
 - **Large uploads block their request.** Ingestion runs inside the HTTP request. A 25 MB upload holds
-  that request until processing ends. Milestone 2 moves this to a worker.
+  that request until processing ends. Moving it to the worker is still to do.
 - **Recovery identity is limited to what was received.** A retry of an interrupted upload must match
   every byte the failed attempt received (and its end, if it had the whole file). Bytes the failed
   attempt never received cannot be compared; differences there are caught row by row

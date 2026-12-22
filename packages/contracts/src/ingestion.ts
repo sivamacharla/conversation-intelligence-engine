@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Count, Instant } from './common';
 import { INGESTION_BATCH_STATUSES } from './state-machine';
 
 export const INPUT_FORMATS = ['csv', 'jsonl'] as const;
@@ -41,11 +42,11 @@ export const IngestionLimitsDto = z.object({
 export type IngestionLimitsDto = z.infer<typeof IngestionLimitsDto>;
 
 export const IngestionCountsDto = z.object({
-  totalRows: z.number().int(),
-  accepted: z.number().int(),
-  duplicates: z.number().int(),
-  rejected: z.number().int(),
-  segments: z.number().int(),
+  totalRows: Count,
+  accepted: Count,
+  duplicates: Count,
+  rejected: Count,
+  segments: Count,
 });
 export type IngestionCountsDto = z.infer<typeof IngestionCountsDto>;
 
@@ -54,23 +55,23 @@ export const IngestionBatchDto = z.object({
   status: IngestionBatchStatusSchema,
   format: InputFormat.nullable(),
   fileName: z.string().nullable(),
-  byteSize: z.number().int(),
+  byteSize: Count,
   fileSha256: z.string().nullable(),
   counts: IngestionCountsDto,
-  redactions: z.record(z.string(), z.number().int()),
+  redactions: z.record(z.string(), Count),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   /** Set when this batch is a retry that took over the Idempotency-Key of an earlier failed batch. */
   retryOf: z.string().nullable(),
   versions: z.object({ schema: z.string(), parser: z.string(), redaction: z.string() }),
   createdBy: z.object({ id: z.string(), email: z.string() }).nullable(),
-  createdAt: z.string(),
-  startedAt: z.string().nullable(),
-  completedAt: z.string().nullable(),
+  createdAt: Instant,
+  startedAt: Instant.nullable(),
+  completedAt: Instant.nullable(),
 });
 export type IngestionBatchDto = z.infer<typeof IngestionBatchDto>;
 
 export const IngestionRejectionDto = z.object({
-  rowNumber: z.number().int(),
+  rowNumber: Count,
   externalId: z.string().nullable(),
   code: RejectionCode,
   field: z.string().nullable(),

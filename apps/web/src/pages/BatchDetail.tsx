@@ -4,12 +4,14 @@ import { api } from '../api';
 import { Counts, Empty, ErrorState, Loading, StatusBadge } from '../components/States';
 import { formatBytes, formatDateTime } from '../format';
 import { RejectionTable } from './Ingest';
+import { useOrgKey } from '../session';
 
 export function BatchDetailPage() {
   const { id = '' } = useParams();
-  const batch = useQuery({ queryKey: ['batch', id], queryFn: () => api.batch(id) });
+  const key = useOrgKey();
+  const batch = useQuery({ queryKey: key('batch', id), queryFn: () => api.batch(id) });
   const rejections = useInfiniteQuery({
-    queryKey: ['rejections', id],
+    queryKey: key('rejections', id),
     queryFn: ({ pageParam }) => api.rejections(id, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,

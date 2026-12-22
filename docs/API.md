@@ -1,4 +1,4 @@
-# API (milestone 1)
+# API (milestones 1 and 2)
 
 Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through the Vite proxy on
 `http://localhost:5190`.
@@ -31,6 +31,15 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/v1/conversations` | `conversation:read` | Filters: `batchId`, `product`, `region`, `team`, `from`, `to` (ISO with offset), `q` (2–100 chars) |
 | GET | `/v1/conversations/facets` | `conversation:read` | Counts by product, region, team, plus date range (optional `batchId`) |
 | GET | `/v1/conversations/:id` | `conversation:read` | Segments with offsets, mask spans (`redactions`), hash, versions |
+| POST | `/v1/analysis/runs` | `analysis:run` (admin, analyst) | Starts a run (`202`); `Idempotency-Key` required; rate-limited (default 10/min). See below |
+| GET | `/v1/analysis/runs` | `analysis:read` | Keyset pages, newest first |
+| GET | `/v1/analysis/runs/:id` | `analysis:read` | Status, task counts by stage and status, usage, budget, summary |
+| POST | `/v1/analysis/runs/:id/cancel` | `analysis:run` | `200` with the cancelled run; `409` if it already finished |
+| GET | `/v1/analysis/taxonomies` | `analysis:read` | Taxonomy versions, newest first |
+| GET | `/v1/analysis/taxonomies/:id` | `analysis:read` | Topics with the number of conversations whose primary topic each is |
+| GET | `/v1/analysis/topics/:id/conversations` | `analysis:read` | Conversations assigned to a topic (any rank), with status, confidence and the extracted issue |
+| GET | `/v1/analysis/conversations/:id/extraction` | `analysis:read` | Newest extraction: fields with review state, critic verdict and exact evidence; `404` if never analysed |
+| POST | `/v1/analysis/tasks/:id/replay` | `analysis:admin` (admin) | Puts a dead-lettered task back in the queue while its run is still running; otherwise `409` |
 
 ### Upload responses
 
@@ -78,6 +87,44 @@ or failed file.
   chunk boundary: `403 authorization_revoked` with `details: { batchId, partial: true }`. Rows
   committed before that stay and are counted; the rest of the file is not processed. An expired
   (not revoked) session does not stop an upload that started while it was valid.
+
+### Analysis runs
+
+Request body (unknown keys are rejected):
+
+```json
+{
+  "scope": { "latest": 200 },
+  "taxonomyVersionId": "optional: reuse a taxonomy and skip discovery",
+  "options": { "sampleSize": 60, "maxTopics": 12, "criticRounds": 1, "seed": 1 },
+  "budget": { "maxRequests": 1500, "maxTokens": 2000000 }
+}
+```
+
+- `scope` is exactly one of `{ "batchId" }`, `{ "conversationIds": [...] }` (1-500) or `{ "latest": n }`
+  (1-500). A batch with more than 500 conversations is refused. Unknown IDs and another tenant's IDs
+  get the same `422` (it says how many were not found, never which).
+- Ranges: `sampleSize` 5-200, `maxTopics` 2-20, `criticRounds` 0-3, `maxRequests` 1-5,000,
+  `maxTokens` 1,000-5,000,000.
+- The run records the provider and model the server is configured for. When that is not `mock`, the
+  request must include `budget` explicitly (`422` otherwise). The API never calls the provider; workers
+  do, and a worker configured for a different provider or model refuses the run's tasks
+  (`provider_mismatch`).
+- `Idempotency-Key` (8-128 of `[A-Za-z0-9._:-]`, per organization): the same key and body return the
+  original run with `200` and `"replayed": true`; the same key with a different body is
+  `409 idempotency_key_reused`.
+- Response: `{ "run": AnalysisRunDetail, "replayed": boolean }`.
+
+Run status: `queued → running → succeeded | failed | cancelled`. A run fails when any task failed
+permanently or was dead-lettered, or some conversation has no extraction; extractions that were
+stored are kept and the summary counts the failures. `usage.estimated` is `true` when a provider did
+not report token counts (always for the mock).
+
+Extraction fields (`intent`, `product`, `issue`, `sentiment`, `urgency`, `resolution`, `nextStep`) each
+have `status` (`present`, `not_mentioned`, `explicitly_none`), `value`, `review` (`accepted`,
+`needs_review`, `rejected`), `reasons` (codes), `critic` (`pass`/`fail`/`uncertain` with a reason code)
+and `evidence`: `{ segmentId, segmentIndex, start, end, quote }` where
+`segment.text.slice(start, end) === quote` (UTF-16 code units).
 
 ### Search
 

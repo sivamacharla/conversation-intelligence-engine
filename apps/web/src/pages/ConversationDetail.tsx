@@ -1,14 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from '../api';
+import { AnalysisPanel, type EvidenceFocus } from '../components/AnalysisPanel';
 import { ErrorState, Loading, RedactedText } from '../components/States';
-import { formatClock, formatDateTime } from '../format';
+import { evidenceParts, formatClock, formatDateTime } from '../format';
+import { useOrgKey } from '../session';
 
 const SPEAKER_LABEL: Record<string, string> = { agent: 'Agent', customer: 'Customer', system: 'System', unknown: 'Unknown speaker' };
 
 export function ConversationDetailPage() {
   const { id = '' } = useParams();
-  const query = useQuery({ queryKey: ['conversation', id], queryFn: () => api.conversation(id) });
+  const key = useOrgKey();
+  const query = useQuery({ queryKey: key('conversation', id), queryFn: () => api.conversation(id) });
+  const [focus, setFocus] = useState<EvidenceFocus | null>(null);
+  useEffect(() => {
+    if (focus) document.getElementById(`segment-${focus.segmentId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [focus]);
 
   if (query.isPending) return <Loading />;
   if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
@@ -28,8 +36,10 @@ export function ConversationDetailPage() {
             Stored text has already been masked. <mark className="redaction">[TYPE]</mark> marks a value removed before storage.
           </p>
           <ol className="segments">
-            {c.segments.map((s) => (
-              <li key={s.id} className={`segment speaker-${s.speaker}`}>
+            {c.segments.map((s) => {
+              const parts = focus?.segmentId === s.id ? evidenceParts(s.text, focus.start, focus.end, focus.quote) : null;
+              return (
+              <li key={s.id} id={`segment-${s.id}`} className={`segment speaker-${s.speaker}${parts ? ' focused' : ''}`}>
                 <div className="segment-head">
                   <span className="speaker">{SPEAKER_LABEL[s.speaker] ?? s.speaker}</span>
                   {s.speakerLabel && s.speaker === 'unknown' ? <span className="muted small">“{s.speakerLabel}”</span> : null}
@@ -39,13 +49,27 @@ export function ConversationDetailPage() {
                   </span>
                 </div>
                 <p>
-                  <RedactedText text={s.text} spans={s.redactions} />
+                  {parts ? (
+                    <>
+                      {parts[0]}
+                      <mark className="evidence">{parts[1]}</mark>
+                      {parts[2]}
+                    </>
+                  ) : (
+                    <RedactedText text={s.text} spans={s.redactions} />
+                  )}
                 </p>
               </li>
-            ))}
+              );
+            })}
           </ol>
         </section>
-        <aside className="card" aria-labelledby="prov-title">
+        <aside className="stack">
+        <section className="card" id="analysis" aria-labelledby="analysis-title">
+          <h2 id="analysis-title">Analysis</h2>
+          <AnalysisPanel conversationId={c.id} onFocus={setFocus} />
+        </section>
+        <section className="card" aria-labelledby="prov-title">
           <h2 id="prov-title">Details and provenance</h2>
           <dl className="meta">
             <dt>Started</dt>
@@ -84,6 +108,7 @@ export function ConversationDetailPage() {
             <dt>Stored</dt>
             <dd>{formatDateTime(c.createdAt)}</dd>
           </dl>
+        </section>
         </aside>
       </div>
     </div>

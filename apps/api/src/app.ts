@@ -10,6 +10,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { authPlugin, CLIENT_HEADER } from './auth';
 import type { AppConfig } from './config';
 import { registerErrorHandling } from './errors';
+import { analysisRoutes } from './routes/analysis';
 import { authRoutes } from './routes/auth';
 import { conversationRoutes } from './routes/conversations';
 import { healthRoutes } from './routes/health';
@@ -96,10 +97,11 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
   await app.register(authRoutes, { prisma, config });
   await app.register(ingestionRoutes, { prisma, config });
   await app.register(conversationRoutes, { prisma });
+  await app.register(analysisRoutes, { prisma, config });
 
   // Durable recovery (D2): batches whose ingesting process stopped are failed once their lease runs
   // out, at startup and then periodically, so none stays "processing" forever.
-  let reconciler: { stop: () => void } | null = null;
+  let reconciler: { stop: () => Promise<void> } | null = null;
   app.addHook('onReady', (done) => {
     reconciler = startReconciler(prisma, {
       leaseMs: config.ingestLeaseMs,
@@ -109,9 +111,8 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
     });
     done();
   });
-  app.addHook('onClose', (_instance, done) => {
-    reconciler?.stop();
-    done();
+  app.addHook('onClose', async () => {
+    await reconciler?.stop();
   });
 
   return app;

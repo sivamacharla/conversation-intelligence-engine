@@ -17,6 +17,7 @@
     "luxon": "3.7.2"
   },
   "devDependencies": {
-    "@types/luxon": "3.7.6"
+    "@types/luxon": "3.7.6",
+    "fast-check": "5.0.1"
   }
 }

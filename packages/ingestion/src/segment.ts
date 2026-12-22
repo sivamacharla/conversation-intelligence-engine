@@ -1,5 +1,5 @@
 import type { SpeakerRole } from '@cie/contracts';
-import { maskAcrossTurns } from './cross-turn';
+import { maskAcrossTurns, speakerIdentity } from './cross-turn';
 import { mergeCounts, redactWithSpans, type RedactionCounts, type RedactionSpan } from './redact';
 import { isSpeakerRole, normalizeSpeaker } from './speakers';
 import { normalizeText } from './text';
@@ -125,7 +125,7 @@ export function buildSegments(turns: readonly RawTurn[], maxSegmentChars: number
     .filter((t) => t.normalized)
     .map((t) => {
       const redacted = redactWithSpans(t.normalized);
-      return { ...t, redacted: { speaker: `${t.speaker.role}:${t.speaker.label ?? ''}`, text: redacted.text, spans: redacted.spans, counts: redacted.counts } };
+      return { ...t, redacted: { speaker: speakerIdentity(t.speaker.role, t.speaker.label), text: redacted.text, spans: redacted.spans, counts: redacted.counts } };
     });
   maskAcrossTurns(prepared.map((t) => t.redacted));
   for (const { turn, redacted, speaker } of prepared) {

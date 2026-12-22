@@ -22,6 +22,10 @@
   "devDependencies": {
     "@cie/contracts": "workspace:*",
     "@cie/db": "workspace:*",
+    "@cie/evals": "workspace:*",
+    "@cie/ingestion": "workspace:*",
+    "@cie/observability": "workspace:*",
+    "@cie/worker": "workspace:*",
     "@playwright/test": "1.66.1",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",

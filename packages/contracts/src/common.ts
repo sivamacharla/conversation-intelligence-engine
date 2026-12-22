@@ -5,6 +5,11 @@ export const SCHEMA_VERSION = 'cie.v1';
 
 export const Uuid = z.uuid();
 
+/** Non-negative whole number (counters, sizes, offsets). Responses with negative values are rejected (Phase B). */
+export const Count = z.number().int().nonnegative();
+/** An ISO-8601 instant as the API writes it (toISOString). */
+export const Instant = z.iso.datetime({ offset: true });
+
 export const PageQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
   cursor: z.string().min(1).max(512).optional(),

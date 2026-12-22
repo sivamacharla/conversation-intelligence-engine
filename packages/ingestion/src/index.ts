@@ -1,3 +1,4 @@
+export { maskAcrossTurns, speakerIdentity, type RedactedTurn } from './cross-turn';
 export { detectFormat, fileExtension, type DetectResult } from './detect';
 export { IngestionFileError } from './errors';
 export { ACCEPTED_EXTENSIONS, DEFAULT_LIMITS, PARSER_VERSION, type IngestionLimits } from './limits';
@@ -12,8 +13,10 @@ export {
   REDACTION_TYPES,
   REDACTION_VERSION,
   redactText,
+  redactWithSpans,
   scrubPii,
   type RedactionCounts,
+  type RedactionSpan,
   type RedactionType,
 } from './redact';
 export { buildSegments, SEGMENT_JOINER, splitLong, type PreparedSegment, type SegmentationResult } from './segment';
