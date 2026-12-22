@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { AgentDefinition } from '../runtime/agent';
 import { DiscoveryProposal, SegmentView, TOPIC_KEY, UNKNOWN_TOPIC, type TaxonomyTopic } from '../schemas';
-import { looksLikeInjection, sanitizeFreeText, type Problem } from '../validators';
+import { sanitizeFreeText, sliceGraphemes, suspectedInjectionSegmentIds, type Problem } from '../validators';
 
 export const DISCOVERY_VERSION = 'discovery.v1';
 /** Characters of each sampled conversation sent to discovery (customer turns first). */
@@ -27,14 +27,20 @@ export interface DiscoveryResult {
   coveredConversationIds: string[];
 }
 
-/** Keeps the customer's turns (they say why they called) within a character budget. */
+/**
+ * Keeps the customer's turns (they say why they called), then the agent's, within a character
+ * budget. A turn is cut only at a grapheme boundary. System-only or empty conversations give an
+ * empty view; discovery leaves them out rather than failing the whole sample.
+ */
 export function discoveryView(segments: SegmentView[]): SegmentView[] {
-  const ordered = [...segments.filter((s) => s.speaker === 'customer' || s.speaker === 'unknown'), ...segments.filter((s) => s.speaker === 'agent')];
+  const useful = (s: SegmentView) => s.text.trim().length > 0;
+  const ordered = [...segments.filter((s) => (s.speaker === 'customer' || s.speaker === 'unknown') && useful(s)), ...segments.filter((s) => s.speaker === 'agent' && useful(s))];
   const kept: SegmentView[] = [];
   let used = 0;
   for (const s of ordered) {
     if (used >= DISCOVERY_CHARS_PER_CONVERSATION) break;
-    const text = s.text.slice(0, DISCOVERY_CHARS_PER_CONVERSATION - used);
+    const text = sliceGraphemes(s.text, DISCOVERY_CHARS_PER_CONVERSATION - used);
+    if (!text) break;
     kept.push({ ...s, text });
     used += text.length;
   }
@@ -57,7 +63,11 @@ export const discoveryAgent: AgentDefinition<DiscoveryInput, DiscoveryProposal, 
   review(input, output) {
     const problems: Problem[] = [];
     const segments = new Map<string, { conversationId: string; text: string }>();
-    for (const c of input.conversations) for (const s of c.segments) segments.set(`${c.id}\u0000${s.id}`, { conversationId: c.id, text: s.text });
+    const injected = new Set<string>();
+    for (const c of input.conversations) {
+      for (const s of c.segments) segments.set(`${c.id}\u0000${s.id}`, { conversationId: c.id, text: s.text });
+      for (const id of suspectedInjectionSegmentIds(c.segments)) injected.add(`${c.id}\u0000${id}`);
+    }
     const byKey = new Map<string, ProposedTopic>();
     output.topics.forEach((topic, t) => {
       if (topic.key === UNKNOWN_TOPIC || !TOPIC_KEY.test(topic.key)) {
@@ -69,7 +79,7 @@ export const discoveryAgent: AgentDefinition<DiscoveryInput, DiscoveryProposal, 
         if (!segment) problems.push({ code: 'evidence_ref_invalid', path: `topics.${t}.evidence.${i}`, severity: 'warning' });
         return segment !== undefined;
       });
-      const trusted = evidence.filter((e) => !looksLikeInjection(segments.get(`${e.conversationId}\u0000${e.segmentId}`)!.text));
+      const trusted = evidence.filter((e) => !injected.has(`${e.conversationId}\u0000${e.segmentId}`));
       if (evidence.length === 0) return;
       if (trusted.length === 0) {
         problems.push({ code: 'evidence_in_suspected_injection', path: `topics.${t}`, severity: 'warning' });

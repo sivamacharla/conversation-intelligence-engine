@@ -58,6 +58,7 @@ export async function createTestApp(env: Record<string, string> = {}): Promise<T
     RATE_LIMIT_UPLOADS_PER_MIN: '10000',
     RATE_LIMIT_LOGINS_PER_MIN: '10000',
     RATE_LIMIT_ANALYSIS_RUNS_PER_MIN: '10000',
+    RATE_LIMIT_CHAT_PER_MIN: '10000',
     ...env,
   });
   const logs: string[] = [];

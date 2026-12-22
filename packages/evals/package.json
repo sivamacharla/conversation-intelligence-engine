@@ -10,13 +10,15 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "eval": "tsx src/eval/cli.ts"
+    "eval": "tsx src/eval/cli.ts",
+    "eval:gold": "tsx src/eval/gold-cli.ts"
   },
   "dependencies": {
     "@cie/agents": "workspace:*",
     "@cie/ingestion": "workspace:*",
     "@cie/providers": "workspace:*",
-    "luxon": "3.7.2"
+    "luxon": "3.7.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/luxon": "3.7.6"

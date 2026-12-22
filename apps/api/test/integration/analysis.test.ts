@@ -116,6 +116,24 @@ describe('POST /v1/analysis/runs', () => {
     }
   });
 
+  it('a cost limit is accepted only for a priced model, and its spend is reported', async () => {
+    await uploadSmoke(analyst);
+    const unpriced = await post(analyst, '/v1/analysis/runs', { scope: { latest: 5 }, budget: { maxRequests: 50, maxTokens: 50_000, maxCostUsd: 1 } }, 'cost-key-0001');
+    expect(unpriced.statusCode).toBe(422);
+    expect(unpriced.json()).toMatchObject({ error: { message: 'No price is configured for model mock-rules-v1, so a cost limit cannot be enforced.' } });
+    const priced = await createTestApp({ LLM_PRICES: JSON.stringify({ 'mock-rules-v1': { inputPerMTok: 1, outputPerMTok: 2 } }) });
+    try {
+      const token = await login(priced.app, HARBOR.analyst);
+      const res = await priced.app.inject({ method: 'POST', url: '/v1/analysis/runs', payload: { scope: { latest: 5 }, budget: { maxRequests: 50, maxTokens: 50_000, maxCostUsd: 1 } }, headers: { authorization: `Bearer ${token}`, 'idempotency-key': 'cost-key-0002' } });
+      expect(res.statusCode).toBe(202);
+      expect(AnalysisRunDetailDto.parse(res.json<{ run: unknown }>().run).budget).toMatchObject({ maxCostUsd: 1, usedCostUsd: 0 });
+    } finally {
+      await priced.app.close();
+    }
+    const bad = await createTestApp({ LLM_PRICES: '{"m": {"inputPerMTok": -1, "outputPerMTok": 1}}' }).catch((e: unknown) => e as Error);
+    expect((bad as Error).message).toMatch(/LLM_PRICES/);
+  });
+
   it('a run on a paid provider must state an explicit budget (and the API itself never calls the provider)', async () => {
     const paid = await createTestApp({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-not-real', OPENAI_MODEL: 'configured-model', OPENAI_BASE_URL: 'http://127.0.0.1:1' });
     try {

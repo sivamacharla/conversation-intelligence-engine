@@ -82,6 +82,13 @@ model Organization {
   llmCalls      LlmCall[]
   evaluations   EvaluationResult[]
   outboxEvents  OutboxEvent[]
+  chatThreads   ChatThread[]
+  chatMessages  ChatMessage[]
+  insights      Insight[]
+  proposals     ActionProposal[]
+  auditEvents   AuditEvent[]
+  feedback      Feedback[]
+  ingestionJobs IngestionJob[]
 
   @@map("organizations")
 }
@@ -94,10 +101,15 @@ model User {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  memberships Membership[]
-  sessions    Session[]
-  batches     IngestionBatch[]
-  runs        AgentRun[]
+  memberships   Membership[]
+  sessions      Session[]
+  batches       IngestionBatch[]
+  runs          AgentRun[]
+  chatThreads   ChatThread[]
+  insights      Insight[]
+  decisions     ActionProposal[]
+  feedback      Feedback[]
+  ingestionJobs IngestionJob[]
 
   @@map("users")
 }
@@ -178,6 +190,7 @@ model IngestionBatch {
   rejections    IngestionRejection[]
   conversations Conversation[]
   runs          AgentRun[]
+  jobs          IngestionJob[]
   retryOf       IngestionBatch?      @relation("BatchRetry", fields: [retryOfBatchId, organizationId], references: [id, organizationId], onDelete: Restrict)
   retriedBy     IngestionBatch?      @relation("BatchRetry")
 
@@ -293,6 +306,8 @@ model AgentRun {
   /// Budget counters, updated atomically by every worker: requests sent and tokens held or used.
   llmRequests       Int            @default(0) @map("llm_requests")
   llmTokens         Int            @default(0) @map("llm_tokens")
+  /// Held or used spend in millionths of a USD (only counted when a price is configured).
+  llmCostMicros     BigInt         @default(0) @map("llm_cost_micros")
   cancelRequestedAt DateTime?      @map("cancel_requested_at") @db.Timestamptz(3)
   startedAt         DateTime?      @map("started_at") @db.Timestamptz(3)
   finishedAt        DateTime?      @map("finished_at") @db.Timestamptz(3)
@@ -376,6 +391,7 @@ model TaxonomyVersion {
   run          AgentRun?    @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Restrict)
   topics       Topic[]
   extractions  Extraction[]
+  insights     Insight[]
 
   @@unique([id, organizationId])
   @@unique([organizationId, version])
@@ -416,7 +432,10 @@ model Extraction {
   status            ExtractionStatus
   /// Per field: { status, value, review, reasons, critic }. Evidence is in evidence_spans.
   fields            Json
+  /// min(model confidence, verified support).
   confidence        Float
+  /// The model's self-reported confidence (uncalibrated). NULL for rows written before it was kept.
+  modelConfidence   Float?           @map("model_confidence")
   support           Float
   rounds            Int
   modelCalls        Int              @map("model_calls")
@@ -444,6 +463,8 @@ model EvidenceSpan {
   conversationId String   @map("conversation_id") @db.Uuid
   segmentId      String   @map("segment_id") @db.Uuid
   field          String   @db.VarChar(32)
+  /// Set when field = 'topic'.
+  topicKey       String?  @map("topic_key") @db.VarChar(50)
   start          Int
   end            Int
   quote          String   @db.VarChar(1500)
@@ -468,6 +489,9 @@ model TopicAssignment {
   /// 0 = primary topic.
   rank           Int
   confidence     Float
+  /// 'accepted' only for a primary topic the critic passed; secondary topics are never verified.
+  review         String   @default("accepted") @db.VarChar(16)
+  reasons        String[] @default([])
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -484,7 +508,8 @@ model TopicAssignment {
 model LlmCall {
   id             String   @id @default(uuid()) @db.Uuid
   organizationId String   @map("organization_id") @db.Uuid
-  runId          String   @map("run_id") @db.Uuid
+  /// Null for calls outside analysis runs (chat answers, action proposals).
+  runId          String?  @map("run_id") @db.Uuid
   taskId         String?  @map("task_id") @db.Uuid
   purpose        String   @db.VarChar(64)
   provider       String   @db.VarChar(32)
@@ -495,10 +520,11 @@ model LlmCall {
   outputTokens   Int      @map("output_tokens")
   estimatedUsage Boolean  @map("estimated_usage")
   latencyMs      Int      @map("latency_ms")
+  costMicros     BigInt?  @map("cost_micros")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  run          AgentRun     @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  run          AgentRun?    @relation(fields: [runId, organizationId], references: [id, organizationId], onDelete: Cascade)
   task         AgentTask?   @relation(fields: [taskId, organizationId], references: [id, organizationId], onDelete: Cascade)
 
   @@index([runId, createdAt])
@@ -540,4 +566,210 @@ model OutboxEvent {
 
   @@index([publishedAt, availableAt])
   @@map("outbox_events")
+}
+
+/// An evidence-backed chat conversation, private to the user who started it.
+model ChatThread {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  title          String   @db.VarChar(120)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages     ChatMessage[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, userId, updatedAt])
+  @@map("chat_threads")
+}
+
+model ChatMessage {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  threadId       String   @map("thread_id") @db.Uuid
+  role           String   @db.VarChar(16)
+  content        String
+  status         String?  @db.VarChar(32)
+  /// The tool calls run and their results (no SQL, no prompts).
+  toolResults    Json?    @map("tool_results")
+  citations      String[] @default([])
+  flags          String[] @default([])
+  provider       String?  @db.VarChar(32)
+  model          String?  @db.VarChar(128)
+  promptVersion  String?  @map("prompt_version") @db.VarChar(64)
+  modelCalls     Int      @default(0) @map("model_calls")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  thread       ChatThread   @relation(fields: [threadId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([id, organizationId])
+  @@index([threadId, createdAt])
+  @@map("chat_messages")
+}
+
+/// A finding from analytics, with its numbers and example evidence. confirmed = significant with enough support.
+model Insight {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @map("organization_id") @db.Uuid
+  taxonomyVersionId String   @map("taxonomy_version_id") @db.Uuid
+  kind              String   @db.VarChar(32)
+  title             String   @db.VarChar(200)
+  description       String   @db.VarChar(1000)
+  status            String   @db.VarChar(16)
+  basis             Json
+  evidence          Json     @default("[]")
+  dedupeKey         String   @map("dedupe_key") @db.VarChar(200)
+  createdByUserId   String?  @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  taxonomy     TaxonomyVersion  @relation(fields: [taxonomyVersionId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  createdBy    User?            @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  proposals    ActionProposal[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, createdAt])
+  @@map("insights")
+}
+
+/// An action the planner proposed. It runs only after a human approves it (see actionProposalMachine).
+model ActionProposal {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  insightId       String    @map("insight_id") @db.Uuid
+  actionType      String    @map("action_type") @db.VarChar(32)
+  payload         Json
+  rationale       String    @db.VarChar(1000)
+  status          String    @db.VarChar(32)
+  validation      Json
+  proposedBy      Json      @map("proposed_by")
+  dedupeKey       String    @map("dedupe_key") @db.VarChar(200)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  decidedByUserId String?   @map("decided_by_user_id") @db.Uuid
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionNote    String?   @map("decision_note") @db.VarChar(500)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  insight      Insight          @relation(fields: [insightId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  decidedBy    User?            @relation(fields: [decidedByUserId], references: [id], onDelete: SetNull)
+  execution    ActionExecution?
+  ticket       MockTicket?
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status, createdAt])
+  @@map("action_proposals")
+}
+
+model ActionExecution {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  proposalId     String   @unique @map("proposal_id") @db.Uuid
+  status         String   @db.VarChar(16)
+  attempt        Int      @default(0)
+  result         Json?
+  errorCode      String?  @map("error_code") @db.VarChar(64)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  proposal ActionProposal @relation(fields: [proposalId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([proposalId, organizationId])
+  @@map("action_executions")
+}
+
+/// The mock external system an executed action writes to.
+model MockTicket {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  proposalId     String   @unique @map("proposal_id") @db.Uuid
+  kind           String   @db.VarChar(32)
+  title          String   @db.VarChar(120)
+  body           String   @db.VarChar(1000)
+  team           String   @db.VarChar(64)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  proposal ActionProposal @relation(fields: [proposalId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([proposalId, organizationId])
+  @@map("mock_tickets")
+}
+
+/// Append-only (enforced by a trigger).
+model AuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  actorType      String   @map("actor_type") @db.VarChar(16)
+  actorId        String?  @map("actor_id") @db.VarChar(128)
+  action         String   @db.VarChar(64)
+  entityType     String   @map("entity_type") @db.VarChar(32)
+  entityId       String   @map("entity_id") @db.Uuid
+  fromStatus     String?  @map("from_status") @db.VarChar(32)
+  toStatus       String?  @map("to_status") @db.VarChar(32)
+  details        Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, entityId, createdAt])
+  @@map("audit_events")
+}
+
+model Feedback {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  targetType     String   @map("target_type") @db.VarChar(32)
+  targetId       String   @map("target_id") @db.Uuid
+  field          String   @default("") @db.VarChar(32)
+  verdict        String   @db.VarChar(16)
+  correctedValue String?  @map("corrected_value") @db.VarChar(300)
+  note           String?  @db.VarChar(500)
+  promptVersion  String?  @map("prompt_version") @db.VarChar(64)
+  provider       String?  @db.VarChar(32)
+  model          String?  @db.VarChar(128)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId, targetType, targetId, field], map: "feedback_one_per_user_target_key")
+  @@index([organizationId, targetType, createdAt])
+  @@map("feedback")
+}
+
+/// An upload stored on disk and ingested by the worker (POST /v1/ingestion/jobs).
+model IngestionJob {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  userId         String?   @map("user_id") @db.Uuid
+  status         String    @db.VarChar(16)
+  fileName       String?   @map("file_name") @db.VarChar(255)
+  byteSize       BigInt    @map("byte_size")
+  sha256         String    @db.Char(64)
+  /// Never returned by the API.
+  storagePath    String    @map("storage_path") @db.VarChar(500)
+  idempotencyKey String?   @map("idempotency_key") @db.VarChar(128)
+  batchId        String?   @map("batch_id") @db.Uuid
+  errorCode      String?   @map("error_code") @db.VarChar(64)
+  attempts       Int       @default(0)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  batch        IngestionBatch? @relation(fields: [batchId, organizationId], references: [id, organizationId])
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status])
+  @@map("ingestion_jobs")
 }

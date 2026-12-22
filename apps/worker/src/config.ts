@@ -1,4 +1,5 @@
-import { providerConfigFromEnv, type ProviderConfig } from '@cie/providers';
+import { DEFAULT_LIMITS, type IngestionLimits } from '@cie/ingestion';
+import { pricesFromEnv, providerConfigFromEnv, type PriceTable, type ProviderConfig } from '@cie/providers';
 import { z } from 'zod';
 
 const Env = z.object({
@@ -19,10 +20,15 @@ const Env = z.object({
   /** Conversations extracted at once inside one task. */
   EXTRACTION_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  INGEST_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).max(200 * 1024 * 1024).default(DEFAULT_LIMITS.maxUploadBytes),
+  INGEST_MAX_ROWS: z.coerce.number().int().min(1).max(200_000).default(DEFAULT_LIMITS.maxRows),
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().url().optional(),
 });
 
 export interface WorkerConfig extends z.infer<typeof Env> {
   provider: ProviderConfig;
+  prices: PriceTable;
+  ingest: IngestionLimits;
 }
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
@@ -32,5 +38,5 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     throw new Error(`Invalid worker configuration: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   }
   if (parsed.data.HEARTBEAT_MS * 2 > parsed.data.TASK_LEASE_MS) throw new Error('HEARTBEAT_MS must be at most half of TASK_LEASE_MS');
-  return { ...parsed.data, provider: providerConfigFromEnv(env) };
+  return { ...parsed.data, provider: providerConfigFromEnv(env), prices: pricesFromEnv(env), ingest: { ...DEFAULT_LIMITS, maxUploadBytes: parsed.data.INGEST_MAX_UPLOAD_BYTES, maxRows: parsed.data.INGEST_MAX_ROWS } };
 }

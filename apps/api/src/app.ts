@@ -5,16 +5,23 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { startReconciler, type PrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
-import { createLogger, isSafeRequestId, newRequestId, toSafeErrorLog, type Logger } from '@cie/observability';
+import { createLogger, isSafeRequestId, newRequestId, RequestMetrics, toSafeErrorLog, type Logger } from '@cie/observability';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { authPlugin, CLIENT_HEADER } from './auth';
 import type { AppConfig } from './config';
 import { registerErrorHandling } from './errors';
+import { actionRoutes } from './routes/actions';
 import { analysisRoutes } from './routes/analysis';
 import { authRoutes } from './routes/auth';
+import { chatRoutes } from './routes/chat';
 import { conversationRoutes } from './routes/conversations';
+import { feedbackRoutes } from './routes/feedback';
 import { healthRoutes } from './routes/health';
+import { intelligenceRoutes } from './routes/intelligence';
 import { ingestionRoutes } from './routes/ingestion';
+import { ingestionJobRoutes } from './routes/ingestion-jobs';
+import { opsRoutes } from './routes/ops';
+import { registerTracing } from './tracing';
 
 export interface AppDeps {
   config: AppConfig;
@@ -41,6 +48,8 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
   });
+  const metrics = new RequestMetrics();
+  registerTracing(app, metrics);
   app.addHook('onResponse', async (request, reply) => {
     request.log.info(
       {
@@ -61,7 +70,7 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
     origin: (origin, cb) => cb(null, !origin || config.webOrigins.includes(origin)),
     credentials: true,
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-request-id', CLIENT_HEADER],
+    allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-request-id', 'traceparent', CLIENT_HEADER],
     exposedHeaders: ['x-request-id', 'retry-after'],
     maxAge: 600,
   });
@@ -96,8 +105,14 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
   await app.register(healthRoutes, { prisma });
   await app.register(authRoutes, { prisma, config });
   await app.register(ingestionRoutes, { prisma, config });
+  await app.register(ingestionJobRoutes, { prisma, config });
   await app.register(conversationRoutes, { prisma });
   await app.register(analysisRoutes, { prisma, config });
+  await app.register(intelligenceRoutes, { prisma });
+  await app.register(chatRoutes, { prisma, config });
+  await app.register(actionRoutes, { prisma, config });
+  await app.register(feedbackRoutes, { prisma });
+  await app.register(opsRoutes, { prisma, metrics });
 
   // Durable recovery (D2): batches whose ingesting process stopped are failed once their lease runs
   // out, at startup and then periodically, so none stays "processing" forever.

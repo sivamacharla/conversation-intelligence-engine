@@ -70,7 +70,7 @@ export const URGENCIES = ['low', 'medium', 'high'] as const;
 export const RESOLUTIONS = ['resolved', 'unresolved', 'escalated', 'callback_scheduled'] as const;
 
 export const ExtractionOutput = z.object({
-  schemaVersion: z.literal('extraction.v1'),
+  schemaVersion: z.literal('extraction.v2'),
   intent: field(z.string().min(1).max(200)),
   product: field(z.string().min(1).max(100)),
   issue: field(z.string().min(1).max(300)),
@@ -78,20 +78,25 @@ export const ExtractionOutput = z.object({
   urgency: field(z.enum(URGENCIES)),
   resolution: field(z.enum(RESOLUTIONS)),
   nextStep: field(z.string().min(1).max(200)),
-  topics: z.array(z.object({ key: z.string().regex(TOPIC_KEY), confidence: z.number().min(0).max(1) })).max(5),
+  /** Every topic needs exact evidence too (v2): a topic without a quote is not assigned. */
+  topics: z.array(z.object({ key: z.string().regex(TOPIC_KEY), confidence: z.number().min(0).max(1), evidence: z.array(Evidence).min(1).max(3) })).max(5),
   confidence: z.number().min(0).max(1),
 });
 export type ExtractionOutput = z.infer<typeof ExtractionOutput>;
 
 export const EXTRACTION_FIELDS = ['intent', 'product', 'issue', 'sentiment', 'urgency', 'resolution', 'nextStep'] as const;
 export type ExtractionField = (typeof EXTRACTION_FIELDS)[number];
+/** What the critic checks: every extracted field, and the primary topic. */
+export const CLAIM_FIELDS = [...EXTRACTION_FIELDS, 'topic'] as const;
+export type ClaimField = (typeof CLAIM_FIELDS)[number];
 
 // --- Critic --------------------------------------------------------------------------------
 
 export const CRITIC_REASONS = ['supported', 'quote_does_not_support_value', 'contradicted_elsewhere', 'too_vague', 'insufficient_evidence'] as const;
 
 export const CriticOutput = z.object({
-  schemaVersion: z.literal('critic.v1'),
-  verdicts: z.array(z.object({ field: z.enum(EXTRACTION_FIELDS), outcome: z.enum(['pass', 'fail', 'uncertain']), reason: z.enum(CRITIC_REASONS) })).max(EXTRACTION_FIELDS.length),
+  schemaVersion: z.literal('critic.v2'),
+  // Room for one verdict per claim plus duplicates, which review() resolves conservatively.
+  verdicts: z.array(z.object({ field: z.enum(CLAIM_FIELDS), outcome: z.enum(['pass', 'fail', 'uncertain']), reason: z.enum(CRITIC_REASONS) })).max(CLAIM_FIELDS.length * 2),
 });
 export type CriticOutput = z.infer<typeof CriticOutput>;

@@ -64,6 +64,10 @@ jobs:
       - name: Mock evaluation (invariants gate; accuracy is reported, not claimed)
         id: eval
         run: pnpm eval:check
+      - name: Gold evaluation (mock; safety invariants gated, accuracy reported)
+        id: gold
+        if: always() && steps.eval.outcome != 'skipped'
+        run: pnpm eval:gold
       - name: Keep the evaluation report
         # Also when the eval fails, but not when an earlier step failed and it never ran.
         if: always() && steps.eval.outcome != 'skipped'

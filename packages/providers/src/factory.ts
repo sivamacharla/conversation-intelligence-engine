@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BedrockProvider } from './bedrock';
+import type { PriceTable } from './budget';
 import { MockProvider, type MockFaultRule, type MockHandler } from './mock';
 import { OpenAIProvider } from './openai';
 import type { LlmProvider } from './types';
@@ -34,6 +35,30 @@ export function providerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   const missing = (['BEDROCK_REGION', 'BEDROCK_MODEL_ID'] as const).filter((k) => !e[k]);
   if (missing.length) throw new Error(`LLM_PROVIDER=bedrock needs ${missing.join(' and ')}`);
   return { provider: 'bedrock', region: e.BEDROCK_REGION!, modelId: e.BEDROCK_MODEL_ID! };
+}
+
+const Prices = z.record(z.string().min(1).max(128), z.object({ inputPerMTok: z.number().nonnegative().max(10_000), outputPerMTok: z.number().nonnegative().max(10_000) }).strict());
+
+/**
+ * Model prices (USD per million tokens) from LLM_PRICES, a JSON object such as
+ * {"model-id": {"inputPerMTok": 1, "outputPerMTok": 4}}. None ship with the project: prices change,
+ * so they are configured. Without a price for a model, cost is not tracked and cost limits are refused.
+ */
+export function pricesFromEnv(env: NodeJS.ProcessEnv = process.env): PriceTable {
+  const raw = env.LLM_PRICES;
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('LLM_PRICES must be a JSON object of model prices');
+  }
+  const result = Prices.safeParse(parsed);
+  if (!result.success) throw new Error('LLM_PRICES must map model ids to { inputPerMTok, outputPerMTok }');
+  // Copied into a null-prototype object so a model id such as "__proto__" stays an ordinary key.
+  const prices = Object.create(null) as PriceTable;
+  for (const [model, price] of Object.entries(result.data)) prices[model] = price;
+  return prices;
 }
 
 /** Provider and model a configuration will use, for recording on runs (no secrets). */

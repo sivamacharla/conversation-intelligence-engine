@@ -1,4 +1,4 @@
-# Security notes (milestones 1 and 2)
+# Security notes (milestones 1 to 3)
 
 This is a portfolio project running on synthetic data. The controls below are real and tested, but the
 system has not been externally reviewed. Do not load real customer data into it.
@@ -28,6 +28,17 @@ system has not been externally reviewed. Do not load real customer data into it.
 | Runaway or unauthorised model spend | Mock is the default and needs no credentials. A real provider is used only when explicitly configured, never as a fallback. Runs on a real provider must state a budget; every request holds its worst case against the run budget atomically, across workers | provider, budget and worker budget tests |
 | Provider credentials in logs or errors | Provider errors carry fixed messages and HTTP status only; response bodies and headers are never copied. Config errors name variables, not values. Call logs store metadata only | provider tests (fake server returns the key in its body), config tests |
 | Duplicate or replayed queue messages | Compare-and-set claims, lease fencing on every commit, `UNIQUE (run_id, conversation_id)` | worker tests: duplicate delivery, 10 concurrent claims, lease takeover |
+| Model-written SQL or unbounded data access from chat | The chat model chooses among five read-only tools with strict Zod arguments; tools run fixed parameterised SQL in a `READ ONLY` transaction with a statement timeout and row limits, always filtered by the caller's organization. No SQL text from a model or a user is executed; SQL in a question is only search text | `apps/api/test/integration/chat.test.ts`, `packages/agents/test/chat.test.ts` |
+| Fabricated numbers or citations in chat answers | `checkAnswer`: every number in an answer must equal a fact a tool returned (count or rounded percentage) and every `[rN]`/`[eN]` citation must exist; otherwise the answer falls back to tool summaries or is marked `failed` | chat unit tests with a mock that fabricates "73%" and `[e99]` |
+| Chat threads read by other users | Threads are filtered by organization and owner; another user or tenant gets 404 | chat integration tests |
+| Actions triggered by transcript text | Only allowlisted mock action types with strict payloads; a deterministic validator refuses instruction-like text, money (refunds, credits, discounts, payments), invalid payloads and proposals resting only on suspected-injection quotes; execution requires an approval by a user with `actions:approve`; the API never executes | `packages/agents/test/actions.test.ts`, `apps/worker/test/integration/actions.test.ts`, `apps/api/test/integration/actions.test.ts` |
+| Duplicate or stale execution | Compare-and-set transitions; one outbox event per approval; unique execution and mock-ticket rows per proposal; approval deadline (72 h) checked at approval and swept by the reconciler | concurrent approvals (8 at once → 1 ticket), replayed queue messages, expiry tests |
+| Audit trail tampering | `audit_events` rejects UPDATE and DELETE with triggers; every transition writes its event in the same transaction, with actor type (user, agent, system) | worker test "append-only in the database" |
+| Role escalation on actions | `actions:propose` (admin, analyst) and `actions:approve` (admin, approver) are separate; analysts cannot approve their own proposals | API role tests |
+| Feedback used to plant data | Feedback targets must belong to the caller's organization (chat answers: the caller's own); corrections and notes are redacted; one row per user and target | API feedback tests |
+| Asynchronous uploads | Stored with `0600` permissions under a random name in a `0700` directory; path never returned; files removed when the job ends; at most 5 pending jobs per organization; the uploader's role is re-checked in every write transaction; a missing file fails one job instead of crashing the worker | `apps/api/test/integration/ingestion-jobs.test.ts`, `apps/worker/test/integration/ingestion-jobs.test.ts` |
+| Trace data leaking content | Spans carry route templates, statuses, ids, counts and error kinds only | test asserts no transcript text, bearer token or query string in exported span attributes |
+| Unpriced model with a cost limit | A run or call with `maxCostUsd` and no configured price is refused (fail closed); an invalid `LLM_PRICES` stops startup | provider budget tests, `analysis.test.ts` |
 | Secrets in repo | `.env` is git-ignored. `.env.example` holds only local placeholders. No API keys are required anywhere | manual review |
 
 ## What the redactor does not catch
@@ -86,8 +97,15 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 - **Expired sessions are not cleaned up.** Expired and revoked rows stay in the table until housekeeping arrives.
 - **No CSP for the web app.** Helmet's CSP covers API responses only. The Vite dev server sends no CSP,
   so a production web host would need one.
-- **Large uploads block their request.** Ingestion runs inside the HTTP request. A 25 MB upload holds
-  that request until processing ends. Moving it to the worker is still to do.
+- **Two upload paths.** `POST /v1/ingestion/batches` still ingests inside the request (used by the web
+  app). `POST /v1/ingestion/jobs` stores the file and lets the worker ingest it. The job path needs the
+  API and worker to share `INGEST_STORAGE_DIR`; across hosts that means shared storage (for example
+  an object store), which is not built.
+- **Chat and action prompts depend on the model following instructions.** The safety controls do not:
+  tools are read-only and fixed, answers are checked against tool facts, actions need a person. A real
+  model could still write a misleading sentence without numbers; the answer view shows its sources.
+- **Approval is a single person.** There is no second approver or separation between the person who
+  approves and an admin who could also approve.
 - **Recovery identity is limited to what was received.** A retry of an interrupted upload must match
   every byte the failed attempt received (and its end, if it had the whole file). Bytes the failed
   attempt never received cannot be compared; differences there are caught row by row

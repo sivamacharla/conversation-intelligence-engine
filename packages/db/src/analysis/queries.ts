@@ -30,7 +30,7 @@ function page<T, R extends { id: string }>(rows: R[], limit: number, time: (r: R
   return { items: items.map(map), nextCursor: rows.length > limit && last ? encodeCursor({ t: time(last).toISOString(), id: last.id }) : null };
 }
 
-type RunRow = Pick<AgentRun, 'id' | 'status' | 'kind' | 'config' | 'llmRequests' | 'llmTokens' | 'errorCode' | 'errorMessage' | 'cancelRequestedAt' | 'createdAt' | 'startedAt' | 'finishedAt'> & {
+type RunRow = Pick<AgentRun, 'id' | 'status' | 'kind' | 'config' | 'llmRequests' | 'llmTokens' | 'llmCostMicros' | 'errorCode' | 'errorMessage' | 'cancelRequestedAt' | 'createdAt' | 'startedAt' | 'finishedAt'> & {
   taxonomies: Array<{ id: string }>;
 };
 
@@ -41,6 +41,7 @@ const runSelect = {
   config: true,
   llmRequests: true,
   llmTokens: true,
+  llmCostMicros: true,
   errorCode: true,
   errorMessage: true,
   cancelRequestedAt: true,
@@ -59,7 +60,14 @@ function toRunDto(r: RunRow): AnalysisRunDto {
     conversations: config.conversationIds.length,
     taxonomyVersionId: config.taxonomyVersionId ?? r.taxonomies[0]?.id ?? null,
     provider: config.provider,
-    budget: { maxRequests: config.budget.maxRequests, maxTokens: config.budget.maxTokens, usedRequests: r.llmRequests, usedTokens: r.llmTokens },
+    budget: {
+      maxRequests: config.budget.maxRequests,
+      maxTokens: config.budget.maxTokens,
+      usedRequests: r.llmRequests,
+      usedTokens: r.llmTokens,
+      maxCostUsd: config.budget.maxCostUsd ?? null,
+      usedCostUsd: Number(r.llmCostMicros) / 1_000_000,
+    },
     errorCode: r.errorCode,
     errorMessage: r.errorMessage,
     cancelRequested: r.cancelRequestedAt !== null,
@@ -184,6 +192,8 @@ export async function listTopicConversations(prisma: PrismaClient, organizationI
   });
 }
 
+const toEvidence = (x: { segmentId: string; start: number; end: number; quote: string; segment: { segmentIndex: number } }) => ({ segmentId: x.segmentId, segmentIndex: x.segment.segmentIndex, start: x.start, end: x.end, quote: x.quote });
+
 /** The newest extraction for a conversation, with evidence. Null if there is none in this organization. */
 export async function getConversationExtraction(prisma: PrismaClient, organizationId: string, conversationId: string): Promise<ExtractionDto | null> {
   const e = await prisma.extraction.findFirst({
@@ -205,7 +215,7 @@ export async function getConversationExtraction(prisma: PrismaClient, organizati
       review: f.review,
       reasons: f.reasons ?? [],
       critic: f.critic ?? null,
-      evidence: e.evidence.filter((x) => x.field === name).map((x) => ({ segmentId: x.segmentId, segmentIndex: x.segment.segmentIndex, start: x.start, end: x.end, quote: x.quote })),
+      evidence: e.evidence.filter((x) => x.field === name).map(toEvidence),
     };
   }
   return {
@@ -220,6 +230,16 @@ export async function getConversationExtraction(prisma: PrismaClient, organizati
     flags: e.flags,
     createdAt: e.createdAt.toISOString(),
     fields,
-    topics: e.assignments.map((a) => ({ id: a.topicId, key: a.topic.key, label: a.topic.label, rank: a.rank, confidence: a.confidence })),
+    topics: e.assignments.map((a) => ({
+      id: a.topicId,
+      key: a.topic.key,
+      label: a.topic.label,
+      rank: a.rank,
+      confidence: a.confidence,
+      review: a.review === 'needs_review' ? ('needs_review' as const) : ('accepted' as const),
+      reasons: a.reasons,
+      evidence: e.evidence.filter((x) => x.field === 'topic' && x.topicKey === a.topic.key).map(toEvidence),
+    })),
+    modelConfidence: e.modelConfidence,
   };
 }

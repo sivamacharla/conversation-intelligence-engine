@@ -1,20 +1,36 @@
+import { findDuplicateKey } from '@cie/contracts';
 import type { z } from 'zod';
 import { ProviderError } from './errors';
 
 /**
- * Parses a model's text answer as JSON and validates it. Code fences are tolerated; anything else
- * that is not exactly one JSON value fails as invalid_output. Issue paths are kept (they name
- * fields), never values.
+ * The JSON inside a model answer: either the bare text, or exactly one complete ```json (or ```)
+ * fence around it. A fence that is opened but not closed, closed but not opened, surrounded by other
+ * text, or followed by a second fence is not accepted (E09).
+ */
+export function unwrapJson(text: string): string | null {
+  const t = text.trim();
+  if (!t.startsWith('```') && !t.endsWith('```')) return t;
+  const m = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(t);
+  if (!m || m[1]!.includes('```')) return null;
+  return m[1]!.trim();
+}
+
+/**
+ * Parses a model's text answer as JSON and validates it. Anything that is not exactly one JSON
+ * value fails as invalid_output, and so does an object with a duplicate key (JSON.parse would keep
+ * the last one silently; E08). Issue paths are kept (they name fields), never values.
  */
 export function parseStructured<T>(text: string, schema: z.ZodType<T>, provider: string): T {
-  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  if (!trimmed) throw new ProviderError('invalid_output', { provider, issues: ['empty output'] });
+  const inner = unwrapJson(text);
+  if (inner === null) throw new ProviderError('invalid_output', { provider, issues: ['malformed code fence'] });
+  if (!inner) throw new ProviderError('invalid_output', { provider, issues: ['empty output'] });
   let value: unknown;
   try {
-    value = JSON.parse(trimmed);
+    value = JSON.parse(inner);
   } catch {
     throw new ProviderError('invalid_output', { provider, issues: ['not valid JSON'] });
   }
+  if (findDuplicateKey(inner) !== null) throw new ProviderError('invalid_output', { provider, issues: ['duplicate key'] });
   return validateStructured(value, schema, provider);
 }
 

@@ -13,6 +13,7 @@
     "mutation": "stryker run"
   },
   "dependencies": {
+    "@cie/contracts": "workspace:*",
     "@cie/ingestion": "workspace:*",
     "@cie/providers": "workspace:*",
     "@opentelemetry/api": "1.10.0",

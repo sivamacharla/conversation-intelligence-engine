@@ -47,25 +47,38 @@ company. All transcript data is synthetic.
 - [x] Critic (deterministic span verification plus pass/fail/uncertain, bounded re-extraction).
 - [x] Redis and BullMQ worker, a transactional outbox, idempotency keys, leases, and a dead-letter state
       with replay.
-- [ ] Move large-batch ingestion off the HTTP path into the worker. **Not done.**
+- [x] Move large-batch ingestion off the HTTP path into the worker (`POST /v1/ingestion/jobs`, done in the
+      milestone 3 round; the web app still uses the synchronous path).
 - [x] API: `POST /v1/analysis/runs`, run detail with stage counts and errors, taxonomies, topics, extractions.
-- [~] OpenTelemetry: spans for agent steps and LLM calls through `@opentelemetry/api`. API and queue
-      spans, an SDK and an exporter are **not done**.
+- [x] OpenTelemetry: API request spans, trace context through the outbox and queue into worker job
+      spans, agent and LLM spans; opt-in trace SDK with an OTLP/HTTP exporter (done in the milestone 3 round).
 - [x] Mock evaluation (`pnpm eval:check`), AI-security and adversarial tests, property tests, fuzzing,
       mutation testing (Stryker, agents package).
 
-### Milestone 3: Intelligence and product
+### Milestone 3: Intelligence and product (built, in review on `milestone-3`)
 
-- Exact SQL analytics (rates with denominators, matched windows, minimum support thresholds).
-- Emerging patterns as hypotheses with evidence; evidence-backed chat with read-only, parameterised tools.
-- Planner, approval and executor (mock ticket and internal task only), with idempotent execution and
-  an audit trail.
-- Dashboard: topics, trends, insights, drilldown, chat, approvals queue, and usage and latency.
-- Feedback capture and admin usage metrics.
+- [x] Exact SQL analytics: topic frequency and trends, sentiment, product complaints, resolution rates,
+      regional and product comparisons, time-window comparison, minimum support, Wilson intervals,
+      Newcombe differences with z-tests, warnings for unequal groups and Simpson's paradox;
+      denominators, window and coverage on every number; facts, verified claims and unverified
+      classifications labelled apart.
+- [x] Insights (rising topics, low resolution) marked confirmed only when significant; hypotheses otherwise.
+- [x] Evidence-backed chat: five typed read-only tools, fixed SQL, organization-scoped, timeouts and
+      limits, answer checking for numbers and citations, explicit "not enough evidence", declines unsafe
+      requests, bounded context.
+- [x] Planner → validator → human approval → executor (mock ticket, internal task, coaching note) → audit,
+      with RBAC, expiry, idempotent single execution, duplicate prevention, retry and cancellation.
+- [x] Feedback on fields, topics, insights and answers with prompt and model versions; prompt registry
+      with hashes; quality by version; feedback export for evaluation sets; no automatic retraining.
+- [x] Dashboard: insights page (trend charts, filters, drilldown, table views), chat, actions and approval
+      queue with audit trail, feedback controls, operations page (cost, tokens, latency, queue).
+- [x] Measured operations metrics; every model call (runs, chat, actions) in one ledger.
+- [~] Gold evaluation set: 33 hard cases with labels and metrics (`pnpm eval:gold`). Labels are
+      AI-drafted and **not yet reviewed by a person**; real-model accuracy is not measured.
 
 ### Milestone 4: Production readiness
 
-- Gold evaluation set with human labels (the mock harness exists; Playwright E2E and fault-injection tests already exist).
+- Human review of the gold set (two reviewers), then a budgeted real-model evaluation with your approval.
 - Controlled 10,000-conversation mock benchmark (`pnpm benchmark:mock`) with recorded machine specs.
 - Cost and latency instrumentation, profiling, reproducible Docker setup for all processes, and complete docs.
 - Optional: audio transcription through a provider interface, and AWS deployment documentation
@@ -77,7 +90,7 @@ company. All transcript data is synthetic.
 | --- | --- |
 | 1 | Organization, User, Membership, Session, IngestionBatch, IngestionRejection, Conversation, TranscriptSegment, AgentRun, AgentTask |
 | 2 | TaxonomyVersion, Topic, TopicAssignment, Extraction, EvidenceSpan, LlmCall, EvaluationResult, OutboxEvent |
-| 3 | Insight, ActionProposal, Approval, ActionExecution, Feedback |
+| 3 | Insight, ActionProposal (approval recorded on the proposal), ActionExecution, MockTicket, AuditEvent, Feedback, ChatThread, ChatMessage, IngestionJob |
 
 Entities arrive with the milestone that uses them, so every table has code and tests behind it.
 `AgentRun` and `AgentTask` exist in milestone 1 because the durable state machine is part of the
@@ -92,4 +105,5 @@ foundation. The worker that drives them arrives in milestone 2.
 | `pnpm audit:deps` | M1 |
 | `pnpm test:e2e` | M1 remediation |
 | `pnpm eval`, `pnpm eval:check`, `pnpm worker`, `pnpm worker:drain`, `pnpm --filter @cie/agents mutation` | M2 |
+| `pnpm eval:gold` (gold set, mock provider) | M3 |
 | `pnpm benchmark:mock` | M4 (planned) |

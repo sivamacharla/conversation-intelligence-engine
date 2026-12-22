@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import type { AgentDefinition } from '../runtime/agent';
-import { ConversationView, CRITIC_REASONS, CriticOutput, EXTRACTION_FIELDS, type ExtractionField } from '../schemas';
+import { CLAIM_FIELDS, ConversationView, CRITIC_REASONS, CriticOutput, type ClaimField } from '../schemas';
 import type { Problem } from '../validators';
 
-export const CRITIC_VERSION = 'critic.v1';
+export const CRITIC_VERSION = 'critic.v2';
 
 const ClaimedField = z.object({
   status: z.enum(['present', 'explicitly_none']),
@@ -14,12 +14,12 @@ const ClaimedField = z.object({
 export const CriticInput = z.object({
   conversation: ConversationView,
   /** Only the fields to check: those with evidence that passed the deterministic checks. */
-  claims: z.partialRecord(z.enum(EXTRACTION_FIELDS), ClaimedField),
+  claims: z.partialRecord(z.enum(CLAIM_FIELDS), ClaimedField),
 });
 export type CriticInput = z.infer<typeof CriticInput>;
 
-export type CriticReason = (typeof CRITIC_REASONS)[number] | 'no_verdict';
-export type Verdicts = Partial<Record<ExtractionField, { outcome: 'pass' | 'fail' | 'uncertain'; reason: CriticReason }>>;
+export type CriticReason = (typeof CRITIC_REASONS)[number] | 'no_verdict' | 'conflicting_verdicts';
+export type Verdicts = Partial<Record<ClaimField, { outcome: 'pass' | 'fail' | 'uncertain'; reason: CriticReason }>>;
 
 /**
  * Checks each claim against its quotes and the rest of the conversation. Its answer is limited to
@@ -37,7 +37,7 @@ export const criticAgent: AgentDefinition<CriticInput, CriticOutput, Verdicts> =
   system:
     'You review facts extracted from a redacted customer-support conversation. For each claim, decide whether its quotes support the value and whether anything else in the conversation contradicts it. Be strict: a quote that is only related is not support.',
   task: () =>
-    `For every claim give outcome pass, fail or uncertain and one reason: ${CRITIC_REASONS.join(', ')}. Set schemaVersion to "critic.v1".`,
+    `For every claim give outcome pass, fail or uncertain and one reason: ${CRITIC_REASONS.join(', ')}. The "topic" claim's value is a topic key; check that its quotes show that topic. Set schemaVersion to "critic.v2".`,
   data: (input) => ({
     conversation: { id: input.conversation.id, segments: input.conversation.segments.map((s) => ({ id: s.id, speaker: s.speaker, text: s.text })) },
     claims: input.claims,
@@ -45,14 +45,25 @@ export const criticAgent: AgentDefinition<CriticInput, CriticOutput, Verdicts> =
   review(input, output) {
     const problems: Problem[] = [];
     const verdicts: Verdicts = {};
+    const conflicted = new Set<ClaimField>();
     output.verdicts.forEach((v, i) => {
-      if (!input.claims[v.field]) problems.push({ code: 'verdict_for_unclaimed_field', path: `verdicts.${i}`, severity: 'warning' });
-      else if (verdicts[v.field]) problems.push({ code: 'duplicate_verdict', path: `verdicts.${i}`, severity: 'warning' });
+      if (!input.claims[v.field]) {
+        problems.push({ code: 'verdict_for_unclaimed_field', path: `verdicts.${i}`, severity: 'warning' });
+        return;
+      }
       // A pass needs the reason "supported"; any other pairing is treated as uncertain.
-      else if (v.outcome === 'pass' && v.reason !== 'supported') verdicts[v.field] = { outcome: 'uncertain', reason: v.reason };
-      else verdicts[v.field] = { outcome: v.outcome, reason: v.reason };
+      const verdict = v.outcome === 'pass' && v.reason !== 'supported' ? { outcome: 'uncertain' as const, reason: v.reason } : { outcome: v.outcome, reason: v.reason };
+      const earlier = verdicts[v.field];
+      if (!earlier) verdicts[v.field] = verdict;
+      else if (earlier.outcome === verdict.outcome && earlier.reason === verdict.reason) problems.push({ code: 'duplicate_verdict', path: `verdicts.${i}`, severity: 'warning' });
+      else {
+        // Two different answers for one claim: neither is trusted.
+        conflicted.add(v.field);
+        problems.push({ code: 'conflicting_verdicts', path: `verdicts.${i}`, severity: 'warning' });
+      }
     });
-    for (const field of Object.keys(input.claims) as ExtractionField[]) {
+    for (const field of conflicted) verdicts[field] = { outcome: 'uncertain', reason: 'conflicting_verdicts' };
+    for (const field of Object.keys(input.claims) as ClaimField[]) {
       if (!verdicts[field]) verdicts[field] = { outcome: 'uncertain', reason: 'no_verdict' };
     }
     return { result: verdicts, problems };

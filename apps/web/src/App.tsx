@@ -1,17 +1,21 @@
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { ErrorState, Loading } from './components/States';
+import { ActionDetailPage, ActionsPage } from './pages/Actions';
 import { AnalysisPage } from './pages/Analysis';
 import { BatchDetailPage } from './pages/BatchDetail';
+import { ChatPage } from './pages/Chat';
 import { ConversationDetailPage } from './pages/ConversationDetail';
 import { ConversationsPage } from './pages/Conversations';
 import { IngestPage } from './pages/Ingest';
+import { InsightsPage } from './pages/Insights';
 import { LoginPage } from './pages/Login';
+import { OpsPage } from './pages/Ops';
 import { RunDetailPage } from './pages/RunDetail';
 import { TaxonomyPage } from './pages/Taxonomy';
 import { useSession } from './session';
 
 function Shell({ children }: { children: React.ReactNode }) {
-  const { me, signOut } = useSession();
+  const { me, signOut, can } = useSession();
   return (
     <div className="shell">
       <a className="skip-link" href="#main">
@@ -26,6 +30,10 @@ function Shell({ children }: { children: React.ReactNode }) {
           <NavLink to="/conversations">Conversations</NavLink>
           <NavLink to="/ingest">Ingestion</NavLink>
           <NavLink to="/analysis">Analysis</NavLink>
+          <NavLink to="/insights">Insights</NavLink>
+          <NavLink to="/chat">Ask</NavLink>
+          <NavLink to="/actions">Actions</NavLink>
+          {can('analysis:admin') ? <NavLink to="/ops">Operations</NavLink> : null}
         </nav>
         {me ? (
           <div className="who">
@@ -77,6 +85,12 @@ export function App() {
         <Route path="/analysis" element={<AnalysisPage />} />
         <Route path="/analysis/runs/:id" element={<RunDetailPage />} />
         <Route path="/analysis/taxonomies/:id" element={<TaxonomyPage />} />
+        <Route path="/insights" element={<InsightsPage />} />
+        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/chat/:id" element={<ChatPage />} />
+        <Route path="/actions" element={<ActionsPage />} />
+        <Route path="/actions/:id" element={<ActionDetailPage />} />
+        <Route path="/ops" element={<OpsPage />} />
         <Route path="*" element={<p>Page not found.</p>} />
       </Routes>
     </Shell>

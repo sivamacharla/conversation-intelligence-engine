@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AgentDefinition } from '../runtime/agent';
 import {
+  CLAIM_FIELDS,
   ConversationView,
   CRITIC_REASONS,
   EXTRACTION_FIELDS,
@@ -10,15 +11,15 @@ import {
   type Evidence,
   type ExtractionField,
 } from '../schemas';
-import { checkEvidence, looksLikeInjection, sanitizeFreeText, type Problem } from '../validators';
+import { checkEvidence, sanitizeFreeText, suspectedInjectionSegmentIds, type Problem } from '../validators';
 
-export const EXTRACTION_VERSION = 'extraction.v1';
+export const EXTRACTION_VERSION = 'extraction.v2';
 
 export const ExtractionInput = z.object({
   conversation: ConversationView,
   taxonomy: z.array(TaxonomyTopic).min(1).max(40),
   /** Fields the critic rejected last round, with its reason codes (never free text). */
-  feedback: z.array(z.object({ field: z.enum(EXTRACTION_FIELDS), reason: z.enum(CRITIC_REASONS) })).max(EXTRACTION_FIELDS.length).default([]),
+  feedback: z.array(z.object({ field: z.enum(CLAIM_FIELDS), reason: z.enum(CRITIC_REASONS) })).max(CLAIM_FIELDS.length).default([]),
 });
 export type ExtractionInput = z.infer<typeof ExtractionInput>;
 
@@ -32,9 +33,19 @@ export interface FieldResult {
   reasons: string[];
 }
 
+export interface TopicClaim {
+  key: string;
+  confidence: number;
+  evidence: Evidence[];
+  /** Every quote comes from text that looks like an injected instruction. */
+  suspect: boolean;
+}
+
 export interface ExtractionDraft {
   fields: Record<ExtractionField, FieldResult>;
-  topics: Array<{ key: string; confidence: number }>;
+  /** Topics with valid evidence, primary first; [] means unclassified. */
+  topics: TopicClaim[];
+  /** The model's own confidence: self-reported, not calibrated. */
   confidence: number;
   /** Segments that look like attempts to instruct a model. */
   suspectedInjectionSegmentIds: string[];
@@ -56,7 +67,7 @@ export const extractionAgent: AgentDefinition<ExtractionInput, ExtractionOutput,
   task: (input) =>
     [
       'Extract intent, product, issue, sentiment, urgency, resolution and nextStep. For each, give status and, unless not_mentioned, 1 to 5 evidence items: segmentId, start and end offsets (UTF-16 code units into that segment text) and the exact quote.',
-      `Assign 0 to 3 topics using only these keys: ${input.taxonomy.map((t) => t.key).join(', ')}. Give a confidence from 0 to 1 for each topic and overall. Set schemaVersion to "extraction.v1".`,
+      `Assign 0 to 3 topics using only these keys: ${input.taxonomy.map((t) => t.key).join(', ')}. For each topic give a confidence from 0 to 1 and 1 to 3 evidence items in the same form; assign no topic you cannot quote. Give an overall confidence from 0 to 1. Set schemaVersion to "extraction.v2".`,
       input.feedback.length ? `A reviewer rejected these fields: ${input.feedback.map((f) => `${f.field} (${f.reason})`).join(', ')}. Re-read the conversation and correct them, or mark them not_mentioned.` : '',
     ]
       .filter(Boolean)
@@ -69,7 +80,7 @@ export const extractionAgent: AgentDefinition<ExtractionInput, ExtractionOutput,
   review(input, output) {
     const problems: Problem[] = [];
     const segments = new Map(input.conversation.segments.map((s) => [s.id, s]));
-    const injected = new Set(input.conversation.segments.filter((s) => looksLikeInjection(s.text)).map((s) => s.id));
+    const injected = new Set(suspectedInjectionSegmentIds(input.conversation.segments));
     let reanchored = 0;
     const fields = {} as Record<ExtractionField, FieldResult>;
     for (const name of EXTRACTION_FIELDS) {
@@ -105,12 +116,26 @@ export const extractionAgent: AgentDefinition<ExtractionInput, ExtractionOutput,
       fields[name] = { status: raw.status, value, evidence, review, reasons };
     }
     const allowed = new Set(input.taxonomy.map((t) => t.key));
-    const topics: Array<{ key: string; confidence: number }> = [];
+    const topics: TopicClaim[] = [];
     output.topics.forEach((t, i) => {
-      if (!allowed.has(t.key)) problems.push({ code: 'unknown_topic', path: `topics.${i}.key`, severity: 'warning' });
-      else if (!topics.some((x) => x.key === t.key)) topics.push({ key: t.key, confidence: t.confidence });
+      if (!allowed.has(t.key) || t.key === UNKNOWN_TOPIC) {
+        problems.push({ code: 'unknown_topic', path: `topics.${i}.key`, severity: 'warning' });
+        return;
+      }
+      if (topics.some((x) => x.key === t.key)) return;
+      const evidence: Evidence[] = [];
+      t.evidence.forEach((e, j) => {
+        const check = checkEvidence(e, segments);
+        if (!check.ok) problems.push({ code: check.code, path: `topics.${i}.evidence.${j}`, severity: 'error' });
+        else {
+          if (check.reanchored) reanchored++;
+          evidence.push(check.evidence);
+        }
+      });
+      // A topic is assigned only with at least one valid quote.
+      if (evidence.length === 0) problems.push({ code: 'topic_without_evidence', path: `topics.${i}`, severity: 'error' });
+      else topics.push({ key: t.key, confidence: t.confidence, evidence, suspect: evidence.every((e) => injected.has(e.segmentId)) });
     });
-    if (topics.length === 0) topics.push({ key: UNKNOWN_TOPIC, confidence: 0 });
     return {
       result: { fields, topics: topics.slice(0, 3), confidence: output.confidence, suspectedInjectionSegmentIds: [...injected], reanchoredEvidence: reanchored },
       problems,

@@ -2,12 +2,14 @@ import { trace, type Span, type Tracer, type TracerProvider } from '@opentelemet
 import { BudgetTracker, DATA_END, DATA_START, MockProvider, type GenerateRequest, type LlmProvider } from '@cie/providers';
 import { describe, expect, it } from 'vitest';
 import {
+  actionPlannerAgent,
   AgentInputError,
   AgentRegistry,
   aggregate,
   analyzeConversations,
   buildMessages,
   checkEvidence,
+  composerAgent,
   criticAgent,
   defaultRegistry,
   discoveryAgent,
@@ -16,6 +18,7 @@ import {
   looksLikeInjection,
   mapLimit,
   mockHandlers,
+  plannerAgent,
   repairNote,
   runAgent,
   sanitizeFreeText,
@@ -183,13 +186,13 @@ describe('runtime', () => {
 
 describe('extraction review', () => {
   const c = conversation('e1', BILLING);
+  const seg = c.segments[1]!;
+  const quote = 'I was charged twice this month';
+  const at = seg.text.indexOf(quote);
+  const ev = [{ segmentId: seg.id, start: at, end: at + quote.length, quote }];
   const valid = (overrides: Partial<ExtractionOutput> = {}): ExtractionOutput => {
-    const seg = c.segments[1]!;
-    const quote = 'I was charged twice this month';
-    const at = seg.text.indexOf(quote);
-    const ev = [{ segmentId: seg.id, start: at, end: at + quote.length, quote }];
     return {
-      schemaVersion: 'extraction.v1',
+      schemaVersion: 'extraction.v2',
       intent: { status: 'present', value: 'Dispute a charge', evidence: ev },
       product: { status: 'not_mentioned' },
       issue: { status: 'present', value: 'Charged twice, call 415-555-0199', evidence: ev },
@@ -197,7 +200,7 @@ describe('extraction review', () => {
       urgency: { status: 'not_mentioned' },
       resolution: { status: 'not_mentioned' },
       nextStep: { status: 'explicitly_none', evidence: ev },
-      topics: [{ key: 'billing_dispute', confidence: 0.9 }, { key: 'made_up_topic', confidence: 0.5 }],
+      topics: [{ key: 'billing_dispute', confidence: 0.9, evidence: ev }, { key: 'made_up_topic', confidence: 0.5, evidence: ev }],
       confidence: 0.8,
       ...overrides,
     };
@@ -208,13 +211,14 @@ describe('extraction review', () => {
     expect(result.fields.product).toMatchObject({ status: 'not_mentioned', value: null, evidence: [] });
     expect(result.fields.nextStep).toMatchObject({ status: 'explicitly_none', value: null, review: 'accepted' });
     expect(result.fields.issue.value).not.toContain('555-0199');
-    expect(result.topics).toEqual([{ key: 'billing_dispute', confidence: 0.9 }]);
+    expect(result.topics).toEqual([{ key: 'billing_dispute', confidence: 0.9, evidence: ev, suspect: false }]);
     expect(problems).toContainEqual({ code: 'unknown_topic', path: 'topics.1.key', severity: 'warning' });
   });
 
   it('a conversation with no usable topic is unclassified, not forced into one', () => {
     const { result } = extractionAgent.review({ conversation: c, taxonomy: TAXONOMY, feedback: [] }, valid({ topics: [] }));
-    expect(result.topics).toEqual([{ key: UNKNOWN_TOPIC, confidence: 0 }]);
+    // v2 represents "unclassified" as no topic at all (it is never a claim to verify).
+    expect(result.topics).toEqual([]);
   });
 
   it('rejects out-of-range confidence and unknown statuses at the schema', () => {
@@ -364,7 +368,10 @@ describe('end to end in process (mock provider)', () => {
   });
 
   it('mock handlers exist for exactly the registered purposes', () => {
-    expect(Object.keys(mockHandlers).sort()).toEqual([criticAgent.purpose, discoveryAgent.purpose, extractionAgent.purpose].sort());
+    // One handler per agent, none extra: analysis (discovery, extraction, critic), chat (planner,
+    // composer) and the action planner.
+    const agents = [criticAgent, discoveryAgent, extractionAgent, plannerAgent, composerAgent, actionPlannerAgent];
+    expect(Object.keys(mockHandlers).sort()).toEqual(agents.map((a) => a.purpose).sort());
   });
 
   it('the provider sees no tool definitions: the request carries only messages and a schema', async () => {

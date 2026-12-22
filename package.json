@@ -29,6 +29,7 @@
     "test:load": "node scripts/run-with-env.mjs pnpm --filter @cie/api test:load",
     "eval": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval --out ../../eval-results",
     "eval:check": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval --out ../../eval-results --check",
+    "eval:gold": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:gold --check",
     "build": "node scripts/run-with-env.mjs pnpm -r build",
     "audit:deps": "node scripts/run-with-env.mjs pnpm audit --prod"
   },

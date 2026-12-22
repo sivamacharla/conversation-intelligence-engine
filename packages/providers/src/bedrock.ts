@@ -2,7 +2,7 @@ import { BedrockRuntimeClient, ConverseCommand, type ConverseCommandOutput } fro
 import { z } from 'zod';
 import { ProviderError, type ProviderErrorKind } from './errors';
 import { abortKind, timeoutSignal, validateStructured } from './json';
-import type { GenerateRequest, GenerateResult, LlmProvider } from './types';
+import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
 
 export interface BedrockConfig {
   region: string;
@@ -42,6 +42,7 @@ export class BedrockProvider implements LlmProvider {
   }
 
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    if (request.signal?.aborted) throw new ProviderError('aborted', { provider: 'bedrock' });
     const started = performance.now();
     const signal = timeoutSignal(request.timeoutMs, request.signal);
     const system = request.messages.filter((m) => m.role === 'system').map((m) => ({ text: m.content }));
@@ -71,7 +72,11 @@ export class BedrockProvider implements LlmProvider {
     const output = validateStructured(toolUse.input, request.schema, 'bedrock');
     return {
       output,
-      usage: { inputTokens: response.usage?.inputTokens ?? 0, outputTokens: response.usage?.outputTokens ?? 0, estimated: response.usage === undefined },
+      // Missing or malformed counts become a conservative estimate (E05).
+      usage: normalizeUsage(response.usage ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, estimated: false } : null, {
+        inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')),
+        outputTokens: request.maxOutputTokens,
+      }),
       provider: 'bedrock',
       model: this.model,
       latencyMs: Math.round(performance.now() - started),

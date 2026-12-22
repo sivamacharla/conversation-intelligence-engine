@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { promptRegistry } from '@cie/agents';
 import { AppError, ANALYSIS_LIMITS, type CreateAnalysisRunBody } from '@cie/contracts';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from '../client';
@@ -14,7 +15,7 @@ export interface TaskSpec {
 }
 
 /** Creates tasks and, in the same transaction, the outbox events that announce them. */
-export async function enqueueTasks(tx: Prisma.TransactionClient, organizationId: string, runId: string, specs: TaskSpec[], availableAt?: Date): Promise<string[]> {
+export async function enqueueTasks(tx: Prisma.TransactionClient, organizationId: string, runId: string, specs: TaskSpec[], availableAt?: Date, traceparent?: string | null): Promise<string[]> {
   if (specs.length === 0) return [];
   const rows = specs.map((s) => ({
     id: crypto.randomUUID(),
@@ -28,7 +29,7 @@ export async function enqueueTasks(tx: Prisma.TransactionClient, organizationId:
   }));
   await tx.agentTask.createMany({ data: rows });
   await tx.outboxEvent.createMany({
-    data: rows.map((r) => ({ organizationId, topic: TASK_TOPIC, payload: { taskId: r.id, runId }, ...(availableAt ? { availableAt } : {}) })),
+    data: rows.map((r) => ({ organizationId, topic: TASK_TOPIC, payload: { taskId: r.id, runId, ...(traceparent ? { traceparent } : {}) }, ...(availableAt ? { availableAt } : {}) })),
   });
   return rows.map((r) => r.id);
 }
@@ -85,6 +86,8 @@ export interface CreateRunInput {
   body: CreateAnalysisRunBody;
   provider: RunConfig['provider'];
   model: string;
+  /** W3C traceparent of the request that created the run, carried to the worker through the outbox. */
+  traceparent?: string | null;
 }
 
 /**
@@ -112,6 +115,9 @@ export async function createAnalysisRun(prisma: PrismaClient, input: CreateRunIn
     budget: body.budget,
     provider: input.provider,
     model: input.model,
+    prompts: promptRegistry()
+      .filter((p) => ['discovery', 'extraction', 'critic'].includes(p.agent))
+      .map(({ agent, version, sha256 }) => ({ agent, version, sha256 })),
   };
   try {
     return await withTxRetry(prisma, async (tx) => {
@@ -120,7 +126,7 @@ export async function createAnalysisRun(prisma: PrismaClient, input: CreateRunIn
         select: { id: true },
       });
       const specs: TaskSpec[] = body.taxonomyVersionId ? extractionSpecs(conversationIds, body.taxonomyVersionId) : [{ stage: 'discover', key: 'discover', input: {} }];
-      await enqueueTasks(tx, organizationId, run.id, specs);
+      await enqueueTasks(tx, organizationId, run.id, specs, undefined, input.traceparent);
       return { runId: run.id, replayed: false };
     });
   } catch (error) {

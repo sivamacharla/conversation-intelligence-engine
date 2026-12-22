@@ -80,11 +80,15 @@ export class MockProvider implements LlmProvider {
     if (fault === 'auth') throw new ProviderError('auth', { provider: 'mock', status: 401 });
     if (fault === 'timeout') {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, request.timeoutMs);
-        request.signal?.addEventListener('abort', () => {
+        const onAbort = () => {
           clearTimeout(timer);
           resolve();
-        });
+        };
+        const timer = setTimeout(() => {
+          request.signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, request.timeoutMs);
+        request.signal?.addEventListener('abort', onAbort, { once: true });
       });
       throw new ProviderError(request.signal?.aborted ? 'aborted' : 'timeout', { provider: 'mock' });
     }
@@ -98,10 +102,17 @@ export class MockProvider implements LlmProvider {
       if (!handler) throw new ProviderError('invalid_request', { provider: 'mock' });
       text = JSON.stringify(handler(extractData(input), { fault, attempt }));
     }
-    const output = parseStructured(text, request.schema, 'mock');
+    const usage = { inputTokens: estimateTokens(input), outputTokens: estimateTokens(text), estimated: true };
+    let output: T;
+    try {
+      output = parseStructured(text, request.schema, 'mock');
+    } catch (error) {
+      if (error instanceof ProviderError) throw new ProviderError(error.kind, { ...error.details, usage });
+      throw error;
+    }
     return {
       output,
-      usage: { inputTokens: estimateTokens(input), outputTokens: estimateTokens(text), estimated: true },
+      usage,
       provider: 'mock',
       model: this.model,
       latencyMs: Math.round(performance.now() - started),
