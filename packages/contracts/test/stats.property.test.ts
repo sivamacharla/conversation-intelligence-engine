@@ -41,6 +41,8 @@ describe('statistics: properties', () => {
           expect(d.high!).toBeGreaterThanOrEqual(d.difference - 1e-12);
         }
         if (!a.sufficient || !b.sufficient) expect(d.significant).toBe(false);
+        // Not vacuous: two groups with data always get a difference and its interval.
+        else expect([d.difference, d.low, d.high]).not.toContain(null);
       }),
       { numRuns: runs },
     );

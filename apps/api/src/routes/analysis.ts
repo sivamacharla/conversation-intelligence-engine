@@ -1,5 +1,6 @@
 import { AppError, CreateAnalysisRunBody, PageQuery, Uuid } from '@cie/contracts';
 import {
+  assertPaidCallsAllowed,
   cancelAnalysisRun,
   createAnalysisRun,
   getAnalysisRun,
@@ -11,6 +12,7 @@ import {
   replayTask,
   type PrismaClient,
 } from '@cie/db';
+import { priceOf } from '@cie/providers';
 import type { FastifyPluginCallback } from 'fastify';
 import { z } from 'zod';
 import { requirePermission, sessionOf } from '../auth';
@@ -46,11 +48,12 @@ export const analysisRoutes: FastifyPluginCallback<{ prisma: PrismaClient; confi
         // Runs on a paid provider must state their own limits rather than inherit defaults.
         throw new AppError('validation_failed', 'A run on a paid model provider must set an explicit budget.');
       }
-      if (body.budget.maxCostUsd !== undefined && !config.prices[config.llm.model]) {
+      if (body.budget.maxCostUsd !== undefined && !priceOf(config.prices, config.llm.model)) {
         // A spending limit that cannot be measured is not accepted (fail closed).
         throw new AppError('validation_failed', `No price is configured for model ${config.llm.model}, so a cost limit cannot be enforced.`);
       }
       const session = sessionOf(request);
+      await assertPaidCallsAllowed(prisma, session.organizationId, config.llm.provider, config.llm.model, config.prices);
       const { runId, replayed } = await createAnalysisRun(prisma, {
         traceparent: traceparentFor(request),
         organizationId: session.organizationId,

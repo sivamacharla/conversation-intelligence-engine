@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { qs } from '../src/api';
-import { dayToIso, formatBytes, formatClock, splitRedactions } from '../src/format';
+import { dayToIso, describeJobError, formatBytes, formatClock, splitRedactions } from '../src/format';
+import { recoveryText } from '../src/pages/Actions';
 
 describe('splitRedactions', () => {
   it('marks every placeholder and keeps the surrounding text', () => {
@@ -65,5 +66,30 @@ describe('Milestone 3 formatting', () => {
     expect(formatPoints(-0.165)).toBe('−16.5 pts');
     expect(formatPoints(0)).toBe('±0.0 pts');
     expect(formatPoints(null)).toBe('—');
+  });
+});
+
+describe('job errors and action recovery', () => {
+  it('names every error a job can end with, and never shows an inherited property as one', () => {
+    expect(describeJobError('no_speech')).toBe('No speech was found in the recording.');
+    expect(describeJobError('some_new_code')).toBe('Error: some new code.');
+    expect(describeJobError('constructor')).toBe('Error: constructor.');
+  });
+
+  const execution = (attempt: number, errorCode: string | null = null) => ({ status: 'running', attempt, result: null, errorCode });
+  it.each([
+    ['approved', null, /A worker picks it up/],
+    ['executing', execution(1), /another one takes over/],
+    ['executing', execution(2, 'worker_lost'), /^Attempt 2 is running: earlier, /],
+    ['executing', execution(2), /after an earlier one was interrupted/],
+    ['failed', execution(3, 'attempts_exhausted'), /^Stopped after 3 attempts: .*Nothing was created\./],
+    ['failed', execution(1), /^Stopped after 1 attempt\. Nothing was created\./],
+    ['executed', execution(2), /^Done on attempt 2\. The interrupted attempts created nothing\.$/],
+  ] as const)('%s explains what happens next', (status, e, text) => {
+    expect(recoveryText({ status, execution: e })).toMatch(text);
+  });
+  it('says nothing when there is nothing to recover from', () => {
+    expect(recoveryText({ status: 'executed', execution: execution(1) })).toBeNull();
+    expect(recoveryText({ status: 'pending_approval', execution: null })).toBeNull();
   });
 });

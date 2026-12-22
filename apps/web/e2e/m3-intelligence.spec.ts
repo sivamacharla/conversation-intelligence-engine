@@ -45,7 +45,7 @@ test.describe('M3-web: insights, chat, actions and operations', () => {
     await page.getByLabel('Number of recent conversations').fill('120');
     await page.getByLabel('Sample size').fill('40');
     await page.getByRole('button', { name: 'Start run' }).click();
-    await expect(page.getByRole('heading', { name: 'Analysis run' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Analysis run', exact: true })).toBeVisible();
     const prisma = db();
     try {
       await drainTasks({ prisma, logger: createLogger({ name: 'e2e-drain', level: 'silent', scrub: scrubPii }) });
@@ -83,7 +83,7 @@ test.describe('M3-web: insights, chat, actions and operations', () => {
     await page.getByRole('button', { name: 'What are the most common topics?' }).click();
     const answer = page.locator('.message.assistant').first();
     await expect(answer.locator('.badge')).toHaveText(/Answered from the data|Not enough evidence/);
-    await answer.locator('summary').click();
+    await answer.locator('summary', { hasText: 'Sources (' }).click();
     await expect(answer.locator('.sources li').first()).toBeVisible();
     const cite = answer.locator('a.cite').first();
     if (await cite.count()) await expect(page.locator(`#${(await cite.getAttribute('href'))!.slice(1)}`)).toBeVisible();
@@ -148,6 +148,8 @@ test.describe('M3-web: insights, chat, actions and operations', () => {
     await signIn(page, ADMIN, '/ops');
     await expect(page.getByRole('heading', { name: 'Model calls by purpose' })).toBeVisible();
     await expect(page.getByRole('row', { name: /extraction\.extract/i })).toBeVisible();
+    // The feedback table moved from Operations to its own page.
+    await page.goto('/quality');
     await expect(page.getByRole('heading', { name: /Quality by version/ })).toBeVisible();
   });
 });

@@ -269,6 +269,7 @@ function ActionDetail({ a }: { a: ActionDetailDto }) {
               {a.execution.errorCode ? ` · error ${a.execution.errorCode}` : ''}
             </p>
           ) : null}
+          <Recovery a={a} />
           {a.status === 'pending_approval' ? <p className="small muted">The approval window closes {formatDateTime(a.expiresAt)}; after that the proposal expires and cannot run.</p> : null}
           {choices.length && canDecide ? (
             <form className="stack" onSubmit={(e) => e.preventDefault()}>
@@ -318,6 +319,31 @@ function ActionDetail({ a }: { a: ActionDetailDto }) {
       </section>
     </div>
   );
+}
+
+const EXECUTION_ERRORS: Record<string, string> = {
+  worker_lost: 'the worker stopped before it finished',
+  attempts_exhausted: 'the allowed attempts were used up',
+  timeout: 'it took too long',
+};
+/** What is happening to an approved action, and what happens if a worker dies. */
+export function recoveryText(a: Pick<ActionDetailDto, 'status' | 'execution'>): string | null {
+  const attempt = a.execution?.attempt ?? 0;
+  const code = a.execution?.errorCode;
+  const why = code ? (Object.hasOwn(EXECUTION_ERRORS, code) ? EXECUTION_ERRORS[code]! : code.replaceAll('_', ' ')) : null;
+  if (a.status === 'approved') return 'Approved and saved. A worker picks it up within seconds; if the queue loses the message, it is sent again.';
+  if (a.status === 'executing') return attempt > 1 ? `Attempt ${attempt} is running${why ? `: earlier, ${why}` : ' after an earlier one was interrupted'}. It is still carried out only once.` : 'Running. If the worker stops, another one takes over and the action is still carried out only once.';
+  if (a.status === 'failed') return `Stopped after ${attempt} attempt${attempt === 1 ? '' : 's'}${why ? `: ${why}` : ''}. Nothing was created. An approver can retry or cancel it.`;
+  if (a.status === 'executed' && attempt > 1) return `Done on attempt ${attempt}. The interrupted attempts created nothing.`;
+  return null;
+}
+function Recovery({ a }: { a: ActionDetailDto }) {
+  const text = recoveryText(a);
+  return text ? (
+    <p className="small" role="status">
+      {text}
+    </p>
+  ) : null;
 }
 
 export function isForbidden(error: unknown): boolean {

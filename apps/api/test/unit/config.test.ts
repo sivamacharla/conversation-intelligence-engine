@@ -16,7 +16,9 @@ describe('loadConfig', () => {
 
   it('refuses demo login in production', () => {
     expect(() => loadConfig({ ...base, NODE_ENV: 'production', DEMO_LOGIN_ENABLED: 'true' })).toThrow(/DEMO_LOGIN_ENABLED/);
-    expect(loadConfig({ ...base, NODE_ENV: 'production' }).demoLoginEnabled).toBe(false);
+    // Everything else production requires, so that only the demo setting is under test.
+    const complete = { ...base, NODE_ENV: 'production', DATABASE_URL: 'postgresql://app:x@db.internal/cie', WEB_ORIGINS: 'https://app.example.com', REDIS_URL: 'rediss://cache.internal:6379', INGEST_STORAGE_DIR: '/data' };
+    expect(loadConfig(complete).demoLoginEnabled).toBe(false);
   });
 
   it('names invalid variables without echoing secret values', () => {
@@ -48,5 +50,33 @@ describe('loadConfig', () => {
     const config = loadConfig({ ...base, WEB_ORIGINS: ' http://a.test , http://b.test ', INGEST_MAX_ROWS: '50' });
     expect(config.webOrigins).toEqual(['http://a.test', 'http://b.test']);
     expect(config.ingest.maxRows).toBe(50);
+  });
+});
+
+describe('production configuration', () => {
+  const good = { NODE_ENV: 'production', DATABASE_URL: 'postgresql://app:x@db.internal/cie', WEB_ORIGINS: 'https://app.example.com', REDIS_URL: 'rediss://cache.internal:6379', INGEST_STORAGE_DIR: '/data/uploads' };
+  it('starts with a complete, safe configuration, in password mode', () => {
+    expect(loadConfig(good)).toMatchObject({ demoLoginEnabled: false, sessionPolicy: { allowDemo: false }, trustProxy: false });
+  });
+  it.each([
+    ['plain http origin', { WEB_ORIGINS: 'https://app.example.com,http://app.example.com' }, /https/],
+    ['no shared rate limit store', { REDIS_URL: undefined }, /REDIS_URL/],
+    ['no shared storage', { INGEST_STORAGE_DIR: undefined }, /INGEST_STORAGE_DIR/],
+    ['the development database password', { DATABASE_URL: 'postgresql://cie:cie_local_dev_only@db/cie' }, /development password/],
+    ['demo login', { DEMO_LOGIN_ENABLED: 'true' }, /DEMO_LOGIN_ENABLED/],
+  ])('refuses to start with %s, without printing the value', (_name, change, message) => {
+    let text = '';
+    try {
+      loadConfig({ ...good, ...change });
+    } catch (e) {
+      text = (e as Error).message;
+    }
+    expect(text).toMatch(message);
+    expect(text).not.toContain('cie_local_dev_only');
+  });
+  it('reads trusted proxies as hops or networks', () => {
+    expect(loadConfig({ ...good, TRUST_PROXY: '2' }).trustProxy).toBe(2);
+    expect(loadConfig({ ...good, TRUST_PROXY: '10.0.0.0/8, 127.0.0.1' }).trustProxy).toEqual(['10.0.0.0/8', '127.0.0.1']);
+    expect(() => loadConfig({ ...good, TRUST_PROXY: 'everything' })).toThrow(/TRUST_PROXY/);
   });
 });

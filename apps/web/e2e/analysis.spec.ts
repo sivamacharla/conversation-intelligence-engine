@@ -41,7 +41,7 @@ test.describe('M2-web: analysis runs, topic explorer and evidence', () => {
     await page.getByLabel('Number of recent conversations').fill('40');
     await page.getByLabel('Sample size').fill('20');
     await page.getByRole('button', { name: 'Start run' }).click();
-    await expect(page.getByRole('heading', { name: 'Analysis run' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Analysis run', exact: true })).toBeVisible();
     await expect(page.locator('.badge.run-queued')).toBeVisible();
     await expect(page.getByText(/Deterministic rules, not a language model/)).toBeVisible();
 
@@ -79,7 +79,7 @@ test.describe('M2-web: analysis runs, topic explorer and evidence', () => {
     const run = page.locator('table tbody tr a').first();
     await expect(run).toBeVisible();
     await run.click();
-    await expect(page.getByRole('heading', { name: 'Analysis run' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Analysis run', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
   });
 

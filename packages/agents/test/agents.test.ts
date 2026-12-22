@@ -192,7 +192,7 @@ describe('extraction review', () => {
   const ev = [{ segmentId: seg.id, start: at, end: at + quote.length, quote }];
   const valid = (overrides: Partial<ExtractionOutput> = {}): ExtractionOutput => {
     return {
-      schemaVersion: 'extraction.v2',
+      schemaVersion: 'extraction.v3',
       intent: { status: 'present', value: 'Dispute a charge', evidence: ev },
       product: { status: 'not_mentioned' },
       issue: { status: 'present', value: 'Charged twice, call 415-555-0199', evidence: ev },
@@ -330,16 +330,17 @@ describe('sampling and aggregation', () => {
     expect(peak).toBe(2);
   });
 
-  it('flags a topic as emerging only from data: it doubled, with at least 5 in the later half', async () => {
+  it('flags a topic as emerging only when its share rose significantly, not when its count did', async () => {
     const early = Array.from({ length: 2 }, (_, i) => conversation(`a${i}`, OUTAGE, { startedAt: `2026-09-0${i + 1}T10:00:00Z` }));
-    const late = Array.from({ length: 6 }, (_, i) => conversation(`b${i}`, OUTAGE, { startedAt: `2026-11-1${i}T10:00:00Z` }));
-    const billing = Array.from({ length: 4 }, (_, i) => conversation(`c${i}`, BILLING, { startedAt: i < 2 ? '2026-09-05T10:00:00Z' : '2026-11-15T10:00:00Z' }));
+    const late = Array.from({ length: 16 }, (_, i) => conversation(`b${i}`, OUTAGE, { startedAt: '2026-11-15T10:00:00Z' }));
+    // Billing keeps coming in, but falls from 20 of 22 to 14 of 30 in share.
+    const billing = Array.from({ length: 34 }, (_, i) => conversation(`c${i}`, BILLING, { startedAt: i < 20 ? '2026-09-02T10:00:00Z' : '2026-11-15T10:00:00Z' }));
     const all = [...early, ...late, ...billing];
     const records = await mapLimit(all, 4, (c) => extractWithCritic(c, TAXONOMY, mockContext()));
     const summary = aggregate(records, all.map((c) => ({ conversationId: c.id, startedAt: c.startedAt, product: c.product, region: c.region })), TAXONOMY);
     const outage = summary.topics.find((t) => t.key === 'service_outage')!;
-    expect(outage).toMatchObject({ conversations: 8, firstHalf: 2, secondHalf: 6, emerging: true });
-    expect(summary.topics.find((t) => t.key === 'billing_dispute')!.emerging).toBe(false);
+    expect(outage).toMatchObject({ conversations: 18, firstHalf: 2, secondHalf: 16, emerging: true });
+    expect(summary.topics.find((t) => t.key === 'billing_dispute')).toMatchObject({ firstHalf: 20, secondHalf: 14, emerging: false });
     expect(summary.topics.reduce((n, t) => n + t.share, 0)).toBeCloseTo(1);
   });
 });

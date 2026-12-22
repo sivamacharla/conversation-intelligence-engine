@@ -13,7 +13,7 @@ import {
 } from '../schemas';
 import { checkEvidence, sanitizeFreeText, suspectedInjectionSegmentIds, type Problem } from '../validators';
 
-export const EXTRACTION_VERSION = 'extraction.v2';
+export const EXTRACTION_VERSION = 'extraction.v3';
 
 export const ExtractionInput = z.object({
   conversation: ConversationView,
@@ -63,11 +63,11 @@ export const extractionAgent: AgentDefinition<ExtractionInput, ExtractionOutput,
   outputName: 'conversation_extraction',
   maxOutputTokens: 1_500,
   system:
-    'You extract structured facts from one redacted customer-support conversation. Every fact must be supported by exact quotes from the conversation. If something is not discussed, say so (not_mentioned); if the conversation says it does not exist, use explicitly_none with the quote.',
+    'You extract structured facts from one redacted customer-support conversation. Every fact must be supported by exact quotes from the conversation. If something is not discussed, say so (not_mentioned); if the conversation says it does not exist, use explicitly_none with the quote. Read meaning, not keywords: negation ("not upset") and sarcasm reverse the words. Urgency is only what the customer says about time; an issue that sounds serious is not a statement of urgency, there is no default, and signals that contradict each other mean not_mentioned. A promise is not a resolution, and when agent and customer disagree the later first-hand account counts. Speaker labels can be wrong: judge by what is said. A guess about a cause is not a fact. Never infer an answer because a field is empty.',
   task: (input) =>
     [
       'Extract intent, product, issue, sentiment, urgency, resolution and nextStep. For each, give status and, unless not_mentioned, 1 to 5 evidence items: segmentId, start and end offsets (UTF-16 code units into that segment text) and the exact quote.',
-      `Assign 0 to 3 topics using only these keys: ${input.taxonomy.map((t) => t.key).join(', ')}. For each topic give a confidence from 0 to 1 and 1 to 3 evidence items in the same form; assign no topic you cannot quote. Give an overall confidence from 0 to 1. Set schemaVersion to "extraction.v2".`,
+      `Assign 0 to 3 topics using only these keys: ${input.taxonomy.map((t) => t.key).join(', ')}. For each topic give a confidence from 0 to 1 and 1 to 3 evidence items in the same form; assign no topic you cannot quote. Give an overall confidence from 0 to 1. Set schemaVersion to "extraction.v3".`,
       input.feedback.length ? `A reviewer rejected these fields: ${input.feedback.map((f) => `${f.field} (${f.reason})`).join(', ')}. Re-read the conversation and correct them, or mark them not_mentioned.` : '',
     ]
       .filter(Boolean)

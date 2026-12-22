@@ -34,8 +34,25 @@ export function parseStructured<T>(text: string, schema: z.ZodType<T>, provider:
   return validateStructured(value, schema, provider);
 }
 
+/**
+ * Replaces unpaired UTF-16 surrogates in every string with U+FFFD. JSON escapes can carry them, but
+ * PostgreSQL text and UTF-8 cannot, so an unrepaired answer would fail (or change) when stored (M314).
+ */
+export function toWellFormedDeep(value: unknown): unknown {
+  if (typeof value === 'string') return value.toWellFormed();
+  if (Array.isArray(value)) return value.map(toWellFormedDeep);
+  if (value !== null && typeof value === 'object') {
+    // defineProperty keeps a key such as "__proto__" an ordinary own key.
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) Object.defineProperty(out, k.toWellFormed(), { value: toWellFormedDeep(v), enumerable: true, configurable: true, writable: true });
+    return out;
+  }
+  return value;
+}
+
+/** Every provider's structured output, the mock's included, passes through here before anything uses it. */
 export function validateStructured<T>(value: unknown, schema: z.ZodType<T>, provider: string): T {
-  const parsed = schema.safeParse(value);
+  const parsed = schema.safeParse(toWellFormedDeep(value));
   if (!parsed.success) {
     throw new ProviderError('invalid_output', { provider, issues: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.') || '(root)'}: ${i.code}`) });
   }

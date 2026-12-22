@@ -63,6 +63,8 @@ model Organization {
   id        String   @id @default(uuid()) @db.Uuid
   slug      String   @unique @db.VarChar(64)
   name      String   @db.VarChar(200)
+  /// Conversations older than this many days are deleted by the worker; null keeps them.
+  retentionDays Int? @map("retention_days")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -89,6 +91,11 @@ model Organization {
   auditEvents   AuditEvent[]
   feedback      Feedback[]
   ingestionJobs IngestionJob[]
+  limits        OrganizationLimits?
+  usage         OrganizationUsage[]
+  reservations  LlmReservation[]
+  invitations   Invitation[]
+  audioJobs     AudioJob[]
 
   @@map("organizations")
 }
@@ -98,6 +105,11 @@ model User {
   email       String   @unique @db.VarChar(254)
   displayName String   @map("display_name") @db.VarChar(200)
   isDemo      Boolean  @default(false) @map("is_demo")
+  /// scrypt$N$r$p$salt$hash; null for demo users and people who have not accepted an invitation.
+  passwordHash      String?   @map("password_hash") @db.VarChar(255)
+  passwordChangedAt DateTime? @map("password_changed_at") @db.Timestamptz(3)
+  failedLogins      Int       @default(0) @map("failed_logins")
+  lockedUntil       DateTime? @map("locked_until") @db.Timestamptz(3)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -110,6 +122,9 @@ model User {
   decisions     ActionProposal[]
   feedback      Feedback[]
   ingestionJobs IngestionJob[]
+  limitsSet     OrganizationLimits[]
+  invitations   Invitation[]
+  audioJobs     AudioJob[]
 
   @@map("users")
 }
@@ -138,12 +153,14 @@ model Session {
   organizationId String    @map("organization_id") @db.Uuid
   expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
   revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  lastSeenAt     DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
   @@index([organizationId])
   @@map("sessions")
 }
@@ -248,6 +265,7 @@ model Conversation {
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   batch        IngestionBatch      @relation(fields: [batchId, organizationId], references: [id, organizationId])
   segments     TranscriptSegment[]
+  audioJobs    AudioJob[]
   extractions  Extraction[]
   evidence     EvidenceSpan[]
   assignments  TopicAssignment[]
@@ -257,6 +275,7 @@ model Conversation {
   @@index([organizationId, startedAt])
   @@index([organizationId, product, startedAt])
   @@index([organizationId, batchId])
+  @@index([transcriptText(ops: raw("gin_trgm_ops"))], type: Gin, map: "conversations_transcript_text_trgm_idx")
   @@map("conversations")
 }
 
@@ -276,6 +295,10 @@ model TranscriptSegment {
   /// Masks the redactor generated in `text`: [{ type, start, end }]. NULL for rows ingested before
   /// spans were recorded (redact-v1); placeholder-shaped text outside a span is literal input.
   redactions     Json?
+  /// As reported by the transcription provider; null when it reported none or the text was uploaded.
+  confidence     Float?      @db.Real
+  /// Another speaker talks during this segment.
+  overlaps       Boolean     @default(false)
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -285,6 +308,7 @@ model TranscriptSegment {
   @@unique([conversationId, segmentIndex])
   @@unique([id, organizationId])
   @@index([organizationId, conversationId])
+  @@index([text(ops: raw("gin_trgm_ops"))], type: Gin, map: "transcript_segments_text_trgm_idx")
   @@map("transcript_segments")
 }
 
@@ -452,6 +476,7 @@ model Extraction {
   @@unique([id, organizationId])
   @@unique([runId, conversationId])
   @@index([organizationId, conversationId, createdAt])
+  @@index([organizationId, taxonomyVersionId, conversationId, createdAt(sort: Desc), id(sort: Desc)], map: "extractions_latest_idx")
   @@map("extractions")
 }
 
@@ -560,6 +585,8 @@ model OutboxEvent {
   publishedAt    DateTime? @map("published_at") @db.Timestamptz(3)
   attempts       Int       @default(0)
   lastError      String?   @map("last_error") @db.VarChar(200)
+  /// Set when the event can never be published; lastError says why.
+  deadLetteredAt DateTime? @map("dead_lettered_at") @db.Timestamptz(3)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -574,6 +601,9 @@ model ChatThread {
   organizationId String   @map("organization_id") @db.Uuid
   userId         String   @map("user_id") @db.Uuid
   title          String   @db.VarChar(120)
+  /// Claim of the request answering in this thread; expires so a crash cannot lock the thread.
+  answeringToken String?   @map("answering_token") @db.Uuid
+  answeringUntil DateTime? @map("answering_until") @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -595,6 +625,8 @@ model ChatMessage {
   status         String?  @db.VarChar(32)
   /// The tool calls run and their results (no SQL, no prompts).
   toolResults    Json?    @map("tool_results")
+  /// The answer sentence by sentence, each with the facts or quote behind it.
+  statements     Json?
   citations      String[] @default([])
   flags          String[] @default([])
   provider       String?  @db.VarChar(32)
@@ -608,6 +640,7 @@ model ChatMessage {
 
   @@unique([id, organizationId])
   @@index([threadId, createdAt])
+  @@index([threadId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("chat_messages")
 }
 
@@ -664,6 +697,7 @@ model ActionProposal {
 
   @@unique([id, organizationId])
   @@index([organizationId, status, createdAt])
+  @@index([status, updatedAt])
   @@map("action_proposals")
 }
 
@@ -675,6 +709,9 @@ model ActionExecution {
   attempt        Int      @default(0)
   result         Json?
   errorCode      String?  @map("error_code") @db.VarChar(64)
+  /// Lease of the worker executing it; with `attempt`, the fencing token for its commit.
+  leaseOwner     String?   @map("lease_owner") @db.VarChar(128)
+  leaseExpiresAt DateTime? @map("lease_expires_at") @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -718,6 +755,7 @@ model AuditEvent {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, entityId, createdAt])
+  @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("audit_events")
 }
 
@@ -760,6 +798,7 @@ model IngestionJob {
   batchId        String?   @map("batch_id") @db.Uuid
   errorCode      String?   @map("error_code") @db.VarChar(64)
   attempts       Int       @default(0)
+  cancelRequestedAt DateTime? @map("cancel_requested_at") @db.Timestamptz(3)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
@@ -772,4 +811,110 @@ model IngestionJob {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, status])
   @@map("ingestion_jobs")
+}
+
+/// Spending limits set by an administrator. Without a row, paid model calls are refused.
+model OrganizationLimits {
+  organizationId    String   @id @map("organization_id") @db.Uuid
+  dailyCostMicros   BigInt   @map("daily_cost_micros")
+  monthlyCostMicros BigInt   @map("monthly_cost_micros")
+  updatedByUserId   String?  @map("updated_by_user_id") @db.Uuid
+  updatedAt         DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  updatedBy    User?        @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+
+  @@map("organization_limits")
+}
+
+/// Spending per UTC day ("D") and month ("M"), including the worst case of calls in flight.
+model OrganizationUsage {
+  organizationId String   @map("organization_id") @db.Uuid
+  period         String   @db.Char(1)
+  periodStart    DateTime @map("period_start") @db.Date
+  requests       Int      @default(0)
+  tokens         BigInt   @default(0)
+  costMicros     BigInt   @default(0) @map("cost_micros")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, period, periodStart])
+  @@map("organization_usage")
+}
+
+/// One paid model call: held before it is sent, settled exactly once.
+model LlmReservation {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @map("organization_id") @db.Uuid
+  provider          String    @db.VarChar(32)
+  model             String    @db.VarChar(128)
+  status            String    @db.VarChar(16)
+  heldTokens        BigInt    @map("held_tokens")
+  heldCostMicros    BigInt    @map("held_cost_micros")
+  chargedTokens     BigInt?   @map("charged_tokens")
+  chargedCostMicros BigInt?   @map("charged_cost_micros")
+  day               DateTime  @db.Date
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(3)
+  settledAt         DateTime? @map("settled_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@map("llm_reservations")
+}
+
+/// A one-time invitation to join an organization. Only the token's hash is stored.
+model Invitation {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  email           String    @db.VarChar(254)
+  displayName     String    @map("display_name") @db.VarChar(200)
+  role            Role
+  tokenHash       String    @unique @map("token_hash") @db.Char(64)
+  invitedByUserId String?   @map("invited_by_user_id") @db.Uuid
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  acceptedAt      DateTime? @map("accepted_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User?        @relation(fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@map("invitations")
+}
+
+/// A recording to transcribe. Only the redacted conversation it becomes is kept.
+model AudioJob {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @map("organization_id") @db.Uuid
+  userId            String?   @map("user_id") @db.Uuid
+  status            String    @db.VarChar(16)
+  fileName          String?   @map("file_name") @db.VarChar(255)
+  format            String    @db.VarChar(8)
+  byteSize          BigInt    @map("byte_size")
+  sha256            String    @db.Char(64)
+  durationMs        Int?      @map("duration_ms")
+  /// Never returned by the API.
+  storagePath       String    @map("storage_path") @db.VarChar(500)
+  metadata          Json
+  provider          String?   @db.VarChar(32)
+  model             String?   @db.VarChar(128)
+  conversationId    String?   @map("conversation_id") @db.Uuid
+  attempts          Int       @default(0)
+  leaseOwner        String?   @map("lease_owner") @db.VarChar(128)
+  leaseExpiresAt    DateTime? @map("lease_expires_at") @db.Timestamptz(3)
+  cancelRequestedAt DateTime? @map("cancel_requested_at") @db.Timestamptz(3)
+  errorCode         String?   @map("error_code") @db.VarChar(64)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  finishedAt        DateTime? @map("finished_at") @db.Timestamptz(3)
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([conversationId])
+  @@map("audio_jobs")
 }

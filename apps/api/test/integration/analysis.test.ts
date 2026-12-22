@@ -135,7 +135,7 @@ describe('POST /v1/analysis/runs', () => {
   });
 
   it('a run on a paid provider must state an explicit budget (and the API itself never calls the provider)', async () => {
-    const paid = await createTestApp({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-not-real', OPENAI_MODEL: 'configured-model', OPENAI_BASE_URL: 'http://127.0.0.1:1' });
+    const paid = await createTestApp({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-not-real', OPENAI_MODEL: 'configured-model', OPENAI_BASE_URL: 'http://127.0.0.1:1', LLM_PRICES: '{"configured-model":{"inputPerMTok":1,"outputPerMTok":1}}' });
     try {
       const token = await login(paid.app, HARBOR.analyst);
       await upload(paid.app, { token, fileName: 'smoke.jsonl', content: smokeJsonl() });
@@ -143,6 +143,9 @@ describe('POST /v1/analysis/runs', () => {
       const noBudget = await send({ scope: { latest: 5 } }, 'paid-key-0001');
       expect(noBudget.statusCode).toBe(422);
       expect(noBudget.json()).toMatchObject({ error: { message: 'A run on a paid model provider must set an explicit budget.' } });
+      // Paid calls also need spending limits, which only an administrator can set.
+      expect((await send({ scope: { latest: 5 }, budget: { maxRequests: 10, maxTokens: 20_000 } }, 'paid-key-0002')).statusCode).toBe(403);
+      await paid.app.inject({ method: 'POST', url: '/v1/usage/limits', payload: { dailyCostUsd: 1, monthlyCostUsd: 1 }, headers: { authorization: `Bearer ${await login(paid.app, HARBOR.admin)}` } });
       const withBudget = await send({ scope: { latest: 5 }, budget: { maxRequests: 10, maxTokens: 20_000 } }, 'paid-key-0002');
       expect(withBudget.statusCode).toBe(202);
       expect(withBudget.json()).toMatchObject({ run: { provider: 'openai', budget: { maxRequests: 10, maxTokens: 20_000 } } });

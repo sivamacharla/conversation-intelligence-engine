@@ -1,11 +1,11 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { AnalysisPanel, type EvidenceFocus } from '../components/AnalysisPanel';
 import { ErrorState, Loading, RedactedText } from '../components/States';
 import { evidenceParts, formatClock, formatDateTime } from '../format';
-import { useOrgKey } from '../session';
+import { useOrgKey, useSession } from '../session';
 
 const SPEAKER_LABEL: Record<string, string> = { agent: 'Agent', customer: 'Customer', system: 'System', unknown: 'Unknown speaker' };
 
@@ -17,6 +17,17 @@ export function ConversationDetailPage() {
   useEffect(() => {
     if (focus) document.getElementById(`segment-${focus.segmentId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [focus]);
+
+  // Arriving from a quote elsewhere in the app: mark the same words, if the stored text still has them.
+  const location = useLocation();
+  const conversation = query.data;
+  useEffect(() => {
+    const from = location.state as { segmentId?: unknown; quote?: unknown } | null;
+    if (!conversation || typeof from?.segmentId !== 'string' || typeof from.quote !== 'string') return;
+    const { segmentId, quote } = from as { segmentId: string; quote: string };
+    const start = conversation.segments.find((s) => s.id === segmentId)?.text.indexOf(quote) ?? -1;
+    if (quote && start >= 0) setFocus({ segmentId, quote, start, end: start + quote.length });
+  }, [conversation, location.state]);
 
   if (query.isPending) return <Loading />;
   if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
@@ -108,9 +119,46 @@ export function ConversationDetailPage() {
             <dt>Stored</dt>
             <dd>{formatDateTime(c.createdAt)}</dd>
           </dl>
+          <DeleteConversation id={c.id} name={c.externalId} />
         </section>
         </aside>
       </div>
     </div>
+  );
+}
+
+/** Deletion, for example at a caller's request. Administrators only, asked twice, audited. */
+function DeleteConversation({ id, name }: { id: string; name: string }) {
+  const { can } = useSession();
+  const key = useOrgKey();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [asking, setAsking] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => api.deleteConversation(id),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: key('conversation', id) });
+      void queryClient.invalidateQueries({ queryKey: key() });
+      void navigate('/conversations', { replace: true });
+    },
+  });
+  if (!can('data:manage')) return null;
+  return asking ? (
+    <div className="stack" role="group" aria-label="Confirm deletion">
+      <p className="small">Delete {name} for good? Its transcript, analysis and every quote taken from it go too. This cannot be undone.</p>
+      <div className="row">
+        <button type="button" className="button danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+          Delete for good
+        </button>
+        <button type="button" className="button ghost" onClick={() => setAsking(false)}>
+          Keep it
+        </button>
+      </div>
+      {remove.error ? <ErrorState error={remove.error} /> : null}
+    </div>
+  ) : (
+    <button type="button" className="button ghost small" onClick={() => setAsking(true)}>
+      Delete this conversation
+    </button>
   );
 }

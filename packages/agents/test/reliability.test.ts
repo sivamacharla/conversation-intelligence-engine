@@ -11,7 +11,7 @@ const TAXONOMY: TaxonomyTopic[] = [
 ];
 
 const blank = (): ExtractionOutput => ({
-  schemaVersion: 'extraction.v2',
+  schemaVersion: 'extraction.v3',
   intent: { status: 'not_mentioned' },
   product: { status: 'not_mentioned' },
   issue: { status: 'not_mentioned' },

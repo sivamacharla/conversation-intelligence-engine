@@ -20,6 +20,12 @@ export const PERMISSIONS = {
   'actions:propose': ['admin', 'analyst'],
   /** Approve, reject, cancel or retry a proposed action. Approvers decide; analysts only propose. */
   'actions:approve': ['admin', 'approver'],
+  /** Invite, remove and change the role of members. */
+  'members:manage': ['admin'],
+  /** Read the organization's audit trail. */
+  'audit:read': ['admin'],
+  /** Retention, export and deletion of the organization's data. */
+  'data:manage': ['admin'],
 } as const satisfies Record<string, readonly Role[]>;
 export type Permission = keyof typeof PERMISSIONS;
 

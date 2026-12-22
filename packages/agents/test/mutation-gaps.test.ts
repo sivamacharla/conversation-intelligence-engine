@@ -91,7 +91,7 @@ describe('critic review', () => {
   const c = conversation('cr1', BILLING);
   const claim = { status: 'present' as const, value: 'x', evidence: [{ segmentId: c.segments[1]!.id, quote: 'charged' }] };
   const review = (verdicts: Array<{ field: 'intent' | 'issue' | 'urgency'; outcome: 'pass' | 'fail' | 'uncertain'; reason: string }>) =>
-    criticAgent.review({ conversation: c, claims: { intent: claim, issue: claim } }, { schemaVersion: 'critic.v2', verdicts: verdicts as never });
+    criticAgent.review({ conversation: c, claims: { intent: claim, issue: claim } }, { schemaVersion: 'critic.v3', verdicts: verdicts as never });
 
   it('ignores verdicts on unclaimed fields, treats conflicting verdicts as uncertain, fills missing verdicts', () => {
     // Phase 3 policy change: two different verdicts for one claim are a conflict, not first-wins.
@@ -146,7 +146,7 @@ describe('extraction review details', () => {
   const at = seg.text.indexOf('charged twice');
   const exact = { segmentId: seg.id, start: at, end: at + 13, quote: 'charged twice' };
   const output = (o: Partial<ExtractionOutput>): ExtractionOutput => ({
-    schemaVersion: 'extraction.v2',
+    schemaVersion: 'extraction.v3',
     intent: { status: 'not_mentioned' },
     product: { status: 'not_mentioned' },
     issue: { status: 'not_mentioned' },

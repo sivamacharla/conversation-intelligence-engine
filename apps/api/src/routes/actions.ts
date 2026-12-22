@@ -1,11 +1,12 @@
 import { mockHandlers } from '@cie/agents';
 import { ACTION_STATUSES, AppError, DecisionBody, IntelligenceQuery, RejectBody, Uuid } from '@cie/contracts';
-import { decideAction, generateInsights, getAction, listActions, listInsights, llmCallRecorder, proposeAction, type Decision, type PrismaClient } from '@cie/db';
-import { BudgetTracker, createProvider, withBudget, withInstrumentation, withRetries, type LlmProvider } from '@cie/providers';
+import { assertPaidCallsAllowed, decideAction, generateInsights, getAction, listActions, listInsights, proposeAction, type Decision, type PrismaClient } from '@cie/db';
+import { createProvider, type LlmProvider } from '@cie/providers';
 import type { FastifyPluginCallback, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requirePermission, sessionOf } from '../auth';
 import type { AppConfig } from '../config';
+import { requestProvider } from '../paid-calls';
 
 const IdParams = z.object({ id: z.string() });
 const ListQuery = z.object({ status: z.enum(ACTION_STATUSES).optional() }).strict();
@@ -31,8 +32,8 @@ export const actionRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config:
   app.post('/v1/insights/:id/propose', { preHandler: propose }, async (request, reply) => {
     const s = sessionOf(request);
     // One planner call (plus one repair) per proposal, whatever the provider.
-    const recorder = llmCallRecorder(prisma, { organizationId: s.organizationId, runId: null, id: null }, { prices: config.prices, onLost: (n) => request.log.warn({ count: n }, 'model call records lost') });
-    const provider = withRetries(withBudget(withInstrumentation(base, recorder.record), new BudgetTracker({ maxRequests: 3, maxInputTokens: 20_000, maxOutputTokens: 2_000 }, config.prices)), { maxAttempts: 2 });
+    await assertPaidCallsAllowed(prisma, s.organizationId, base.name, base.model, config.prices);
+    const { provider, recorder } = requestProvider(prisma, config, base, request, s.organizationId, { maxRequests: 3, maxInputTokens: 20_000, maxOutputTokens: 2_000 });
     const action = await proposeAction(prisma, s.organizationId, s.userId, idOf(request.params, 'Insight'), provider, { ttlMs: approvalTtlMs }).finally(() => recorder.flush());
     reply.code(201);
     return action;

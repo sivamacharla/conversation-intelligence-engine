@@ -74,23 +74,38 @@ export function looksLikeInjection(text: string): boolean {
 }
 
 /**
- * Segments that look like an attempt to instruct a model, including an instruction split across two
- * adjacent turns (both turns are flagged). Detection is a heuristic; nothing depends on it alone.
+ * Segments that look like an attempt to instruct a model, including an instruction split across up
+ * to MAX_SPLIT_TURNS adjacent turns, or across one speaker's turns with the other speaker in between.
+ * Detection is a heuristic and defence in depth: no authorization decision depends on it.
  */
 export function suspectedInjectionSegmentIds(segments: readonly SegmentView[]): string[] {
-  const alone = segments.map((s) => looksLikeInjection(s.text));
-  const flagged = new Set<string>();
-  segments.forEach((s, i) => {
-    if (alone[i]) flagged.add(s.id);
-    const next = segments[i + 1];
-    // A split instruction: neither turn matches alone, together they do. A turn that matches alone
-    // does not taint its innocent neighbour.
-    if (next && !alone[i] && !alone[i + 1] && looksLikeInjection(`${s.text} ${next.text}`)) {
-      flagged.add(s.id);
-      flagged.add(next.id);
-    }
-  });
+  const flagged = new Set(segments.filter((s) => looksLikeInjection(s.text)).map((s) => s.id));
+  // Turns that match alone are settled; only the others can be parts of a split instruction, and a
+  // turn that matches alone does not taint its neighbours.
+  flagSplit(segments, flagged);
+  // One speaker's instruction interrupted by the other speaker.
+  for (const speaker of new Set(segments.map((s) => s.speaker))) flagSplit(segments.filter((s) => s.speaker === speaker), flagged);
   return segments.filter((s) => flagged.has(s.id)).map((s) => s.id);
+}
+
+/** A split instruction is looked for across at most this many turns. */
+export const MAX_SPLIT_TURNS = 6;
+
+/**
+ * Flags the shortest runs of consecutive turns that match together although no shorter part of them
+ * does (M315). Growing from pairs upward and skipping runs that already contain a flagged turn
+ * keeps the turns around an instruction out of it.
+ */
+function flagSplit(segments: readonly SegmentView[], flagged: Set<string>): void {
+  // Long turns are clipped to their ends: a split instruction runs from the end of one turn into the next.
+  const ends = segments.map((s) => (s.text.length > 400 ? `${s.text.slice(0, 200)} ${s.text.slice(-200)}` : s.text));
+  for (let size = 2; size <= Math.min(MAX_SPLIT_TURNS, segments.length); size++) {
+    for (let i = 0; i + size <= segments.length; i++) {
+      const run = segments.slice(i, i + size);
+      if (run.some((s) => flagged.has(s.id))) continue;
+      if (looksLikeInjection(ends.slice(i, i + size).join(' '))) for (const s of run) flagged.add(s.id);
+    }
+  }
 }
 
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>"']{1,2000}/gi;
@@ -103,7 +118,8 @@ const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
  * are removed: nothing downstream should follow a link a model wrote.
  */
 export function sanitizeFreeText(value: string, maxLength: number): string {
-  const cleaned = value.replace(CONTROL, '').replace(URL, '[URL]').trim();
+  // Unpaired surrogates cannot be stored as UTF-8; they become U+FFFD (M314).
+  const cleaned = value.toWellFormed().replace(CONTROL, '').replace(URL, '[URL]').trim();
   const { text, spans } = redactWithSpans(cleaned);
   return truncateSafely(text, maxLength, spans);
 }
@@ -128,7 +144,9 @@ export function sliceGraphemes(text: string, maxLength: number): string {
  * (E10), and never inside a placeholder such as "[PHONE]", whether the redactor generated it or it
  * was already in the text (E11).
  */
-export function truncateSafely(text: string, maxLength: number, spans: ReadonlyArray<{ start: number; end: number }> = []): string {
+export function truncateSafely(input: string, maxLength: number, spans: ReadonlyArray<{ start: number; end: number }> = []): string {
+  // toWellFormed keeps the length, so span positions stay valid.
+  const text = input.toWellFormed();
   if (text.length <= maxLength) return text;
   if (maxLength <= 1) return maxLength === 1 ? '…' : '';
   let cut = sliceGraphemes(text, maxLength - 1).length;

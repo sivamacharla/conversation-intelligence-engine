@@ -20,8 +20,8 @@ the output byte for byte, so the committed files cannot drift from the generator
 | `smoke-100.labels.jsonl` | Generator ground truth per row: expected ingestion outcome, topic, sentiment, outcome, urgency, flags, and planted PII strings |
 | `smoke-100.manifest.json` | Seed, window, expected counts, flag counts, and the observed planted trend shift |
 
-The labels are **generator ground truth, not human-reviewed gold labels**. A separately reviewed gold
-set is planned for milestone 4 and will be kept apart from any calibration data.
+The labels are **generator ground truth, not human-reviewed gold labels**. Hand-written hard cases, with a
+separate held-out set, are in [gold/](gold/README.md); a person has not reviewed those either.
 
 What the generator plants (rates per dataset; at least one of each at 100 rows):
 

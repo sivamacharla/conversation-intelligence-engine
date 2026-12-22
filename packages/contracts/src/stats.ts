@@ -49,7 +49,9 @@ export interface RateDifference {
   high: number | null;
   /** Two-sided p-value of the pooled two-proportion z-test. */
   pValue: number | null;
-  /** The interval excludes 0 and both groups reach the minimum support. */
+  /** p-value adjusted for every comparison made together (Holm); equals pValue for a single comparison. */
+  adjustedPValue?: number | null;
+  /** The interval excludes 0 and both groups reach the minimum support. In a family, the adjusted p-value must also be below 0.05. */
   significant: boolean;
 }
 
@@ -63,6 +65,31 @@ export function compareRates(a: RateEstimate, b: RateEstimate, z = Z95): RateDif
   const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.denominator + 1 / b.denominator));
   const pValue = se === 0 ? (d === 0 ? 1 : 0) : 2 * (1 - normalCdf(Math.abs(d) / se));
   return { difference: d, low, high, pValue: Math.min(1, Math.max(0, pValue)), significant: a.sufficient && b.sufficient && (low > 0 || high < 0) && z > 0 };
+}
+
+export const ALPHA = 0.05;
+
+/**
+ * Holm's step-down correction for a family of comparisons that are read together (R314). Testing 20
+ * unchanged topics at 5% each finds a "significant" one about 64% of the time; after the
+ * correction the chance of any false finding in the family stays at most 5%. Comparisons without a
+ * p-value are left out of the family.
+ */
+export function holmAdjust(pValues: ReadonlyArray<number | null>): Array<number | null> {
+  const order = pValues.flatMap((p, i) => (p === null ? [] : [{ p, i }])).sort((a, b) => a.p - b.p);
+  const out: Array<number | null> = pValues.map(() => null);
+  let running = 0;
+  order.forEach(({ p, i }, rank) => {
+    running = Math.max(running, Math.min(1, (order.length - rank) * p));
+    out[i] = running;
+  });
+  return out;
+}
+
+/** Applies holmAdjust to differences: `significant` survives only below the adjusted threshold. */
+export function holmSignificant<T extends RateDifference>(family: readonly T[]): T[] {
+  const adjusted = holmAdjust(family.map((d) => d.pValue));
+  return family.map((d, i) => ({ ...d, adjustedPValue: adjusted[i]!, significant: d.significant && adjusted[i] !== null && adjusted[i]! < ALPHA }));
 }
 
 export type ComparisonWarning =

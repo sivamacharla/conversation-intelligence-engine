@@ -187,6 +187,11 @@ describe('fresh migration', () => {
       '20261224000000_reliability',
       '20261224000100_intelligence',
       '20261224000200_llm_calls_outside_runs',
+      '20261226000000_grounding_and_recovery',
+      '20261226000100_spending_limits',
+      '20261226000200_accounts_and_retention',
+      '20261226000300_audio_and_job_control',
+      '20261226000400_search_and_analytics_indexes',
     ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);
   });

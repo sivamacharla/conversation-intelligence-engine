@@ -1,4 +1,4 @@
-import { countBag } from '@cie/contracts';
+import { compareRates, countBag, holmSignificant, wilson } from '@cie/contracts';
 import type { FieldResult } from './agents/extraction';
 import type { ExtractionRecord } from './loop';
 import { UNKNOWN_TOPIC, type TaxonomyTopic } from './schemas';
@@ -22,7 +22,10 @@ export interface TopicSummary {
   resolution: Record<string, number>;
   firstHalf: number;
   secondHalf: number;
-  /** Deterministic: the topic's count at least doubled between the halves of the window, with at least 5 in the later half. Never true without a trend window. */
+  /**
+   * The topic's *share* of analysed conversations rose significantly from the first half of the
+   * window to the second, with enough conversations in both. More uploads alone never set it (M316).
+   */
   emerging: boolean;
 }
 
@@ -42,6 +45,9 @@ export interface AnalysisSummary {
   trendAvailable: boolean;
   topics: TopicSummary[];
 }
+
+/** Each half needs this many conversations, and the topic this many in the later half, before a rise is called. */
+const MIN_HALF = 10;
 
 /** What aggregation reads from an extraction (stored rows provide exactly this). */
 export type AggregateRecord = Pick<ExtractionRecord, 'conversationId' | 'status'> & {
@@ -92,10 +98,13 @@ export function aggregate(records: AggregateRecord[], meta: ConversationMeta[], 
   const total = records.length;
   const span = times.length ? times.at(-1)! - times[0]! : 0;
   const trendAvailable = span >= MIN_TREND_WINDOW_MS && times.some((x) => x < midpoint) && times.some((x) => x >= midpoint);
-  for (const t of topics.values()) {
-    t.share = total ? t.conversations / total : 0;
-    t.emerging = trendAvailable && t.key !== UNKNOWN_TOPIC && t.secondHalf >= 5 && t.secondHalf >= 2 * Math.max(1, t.firstHalf);
-  }
+  const halves = [...topics.values()].reduce((n, t) => ({ first: n.first + t.firstHalf, second: n.second + t.secondHalf }), { first: 0, second: 0 });
+  const tested = [...topics.values()].filter((t) => t.key !== UNKNOWN_TOPIC);
+  const rises = holmSignificant(tested.map((t) => compareRates(wilson(t.secondHalf, halves.second, MIN_HALF), wilson(t.firstHalf, halves.first, MIN_HALF))));
+  for (const t of topics.values()) t.share = total ? t.conversations / total : 0;
+  tested.forEach((t, i) => {
+    t.emerging = trendAvailable && t.secondHalf >= 5 && rises[i]!.significant && (rises[i]!.difference ?? 0) > 0;
+  });
   const classified = records.filter((r) => (r.topics[0]?.key ?? UNKNOWN_TOPIC) !== UNKNOWN_TOPIC).length;
   const population = Math.max(options.population ?? meta.length, total);
   return {

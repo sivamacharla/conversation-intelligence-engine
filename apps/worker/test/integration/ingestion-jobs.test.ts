@@ -68,7 +68,7 @@ describe('ingestion jobs in the worker', () => {
     await db().$executeRaw`UPDATE ingestion_jobs SET status = 'running', attempts = 1, updated_at = now() - interval '1 hour' WHERE id = ${j.id}::uuid`;
     const w = await startTestWorker(testConfig({ ORPHAN_AFTER_MS: '60000' }));
     workers.push(w);
-    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 1, reannounced: 0 });
+    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 1, reannounced: 0, exhausted: 0 });
     await waitFor('job', async () => (await status(j.id)) === 'completed');
     expect(await db().conversation.count({ where: { externalId: { startsWith: 'crash-' } } })).toBe(40);
     expect(await db().ingestionBatch.count({ where: { idempotencyKey: `job:${j.id}` } })).toBe(1);
@@ -81,10 +81,10 @@ describe('ingestion jobs in the worker', () => {
     await db().$executeRaw`UPDATE ingestion_jobs SET updated_at = now() - interval '1 hour' WHERE id = ${j.id}::uuid`;
     const w = await startTestWorker(testConfig({ ORPHAN_AFTER_MS: '60000' }));
     workers.push(w);
-    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 0, reannounced: 1 });
+    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 0, reannounced: 1, exhausted: 0 });
     await waitFor('job', async () => (await status(j.id)) === 'completed');
     // A second sweep finds nothing to do.
-    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 0, reannounced: 0 });
+    expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 0, reannounced: 0, exhausted: 0 });
   });
 
   it('a missing stored file fails the job once, without crashing the worker', async () => {

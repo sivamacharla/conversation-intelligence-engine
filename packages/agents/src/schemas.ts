@@ -70,7 +70,7 @@ export const URGENCIES = ['low', 'medium', 'high'] as const;
 export const RESOLUTIONS = ['resolved', 'unresolved', 'escalated', 'callback_scheduled'] as const;
 
 export const ExtractionOutput = z.object({
-  schemaVersion: z.literal('extraction.v2'),
+  schemaVersion: z.literal('extraction.v3'),
   intent: field(z.string().min(1).max(200)),
   product: field(z.string().min(1).max(100)),
   issue: field(z.string().min(1).max(300)),
@@ -95,7 +95,7 @@ export type ClaimField = (typeof CLAIM_FIELDS)[number];
 export const CRITIC_REASONS = ['supported', 'quote_does_not_support_value', 'contradicted_elsewhere', 'too_vague', 'insufficient_evidence'] as const;
 
 export const CriticOutput = z.object({
-  schemaVersion: z.literal('critic.v2'),
+  schemaVersion: z.literal('critic.v3'),
   // Room for one verdict per claim plus duplicates, which review() resolves conservatively.
   verdicts: z.array(z.object({ field: z.enum(CLAIM_FIELDS), outcome: z.enum(['pass', 'fail', 'uncertain']), reason: z.enum(CRITIC_REASONS) })).max(CLAIM_FIELDS.length * 2),
 });

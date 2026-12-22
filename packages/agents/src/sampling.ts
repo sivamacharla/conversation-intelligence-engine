@@ -19,7 +19,9 @@ export interface StratumReport {
 /**
  * Stratified sample: items are grouped by `stratum` and each group gets a share of the sample in
  * proportion to its size (largest-remainder rounding), with at least one item from every group when
- * the sample is large enough to allow it. Within a group the choice is a seeded shuffle.
+ * the sample is large enough to allow it. The places this takes come from the groups furthest above
+ * their share, so a larger group never ends up with fewer than a smaller one. Within a group the
+ * choice is a seeded shuffle.
  */
 export function stratifiedSample<T>(items: readonly T[], size: number, stratum: (item: T) => string, seed: number): { sample: T[]; strata: StratumReport[] } {
   const groups = new Map<string, T[]>();
@@ -35,12 +37,14 @@ export function stratifiedSample<T>(items: readonly T[], size: number, stratum: 
   const floorAtOne = n >= keys.length;
   let assigned = 0;
   const remainders: Array<[string, number]> = [];
+  const share = new Map<string, number>();
   for (const key of keys) {
     const exact = (groups.get(key)!.length / items.length) * n;
     const base = Math.min(groups.get(key)!.length, Math.max(floorAtOne ? 1 : 0, Math.floor(exact)));
     quota.set(key, base);
+    share.set(key, exact);
     assigned += base;
-    remainders.push([key, exact - Math.floor(exact)]);
+    remainders.push([key, exact - base]);
   }
   remainders.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   for (let i = 0; assigned < n && i < remainders.length * 4; i++) {
@@ -51,7 +55,7 @@ export function stratifiedSample<T>(items: readonly T[], size: number, stratum: 
     }
   }
   while (assigned > n) {
-    const key = [...quota.entries()].filter(([, q]) => q > 1).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+    const key = [...quota.keys()].filter((k) => quota.get(k)! > 1).sort((a, b) => quota.get(b)! - share.get(b)! - (quota.get(a)! - share.get(a)!) || a.localeCompare(b))[0];
     if (!key) break;
     quota.set(key, quota.get(key)! - 1);
     assigned--;

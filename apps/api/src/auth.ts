@@ -1,5 +1,5 @@
 import { AppError, hasPermission, type Permission } from '@cie/contracts';
-import { resolveSession, type PrismaClient, type SessionContext } from '@cie/db';
+import { resolveSession, type PrismaClient, type SessionContext, type SessionPolicy } from '@cie/db';
 import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import fp from 'fastify-plugin';
 
@@ -15,8 +15,8 @@ declare module 'fastify' {
 }
 
 /** Resolves the session from `Authorization: Bearer` or the session cookie. Never throws. */
-export const authPlugin = fp<{ prisma: PrismaClient }>(
-  (app: FastifyInstance, { prisma }, done) => {
+export const authPlugin = fp<{ prisma: PrismaClient; policy?: SessionPolicy }>(
+  (app: FastifyInstance, { prisma, policy }, done) => {
     app.decorateRequest('auth', null);
     app.decorateRequest('authVia', null);
     app.addHook('onRequest', async (request) => {
@@ -31,7 +31,7 @@ export const authPlugin = fp<{ prisma: PrismaClient }>(
         via = 'cookie';
       }
       if (!token) return;
-      const session = await resolveSession(prisma, token);
+      const session = await resolveSession(prisma, token, policy);
       if (session) {
         request.auth = session;
         request.authVia = via;

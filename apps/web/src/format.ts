@@ -178,6 +178,28 @@ export const WARNING_LABELS: Record<string, string> = {
 
 export const TREND_LABELS: Record<string, string> = { rising: 'Rising', falling: 'Falling', stable: 'No significant change', insufficient_data: 'Not enough data' };
 
+export const JOB_LABELS: Record<'queued' | 'running' | 'completed' | 'failed' | 'cancelled', string> = { queued: 'Waiting', running: 'Processing', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+
+const JOB_ERRORS: Record<string, string> = {
+  empty_audio: 'The recording contains no sound.',
+  unsupported_format: 'This is not a WAV or MP3 recording this app can read.',
+  extension_mismatch: 'The content does not match the file extension.',
+  corrupted_audio: 'The recording is damaged or was cut off.',
+  too_long: 'The recording is longer than the limit.',
+  too_short: 'The recording is too short.',
+  no_speech: 'No speech was found in the recording.',
+  budget_exceeded: 'The spending limit does not allow this.',
+  worker_lost: 'The worker stopped before it finished.',
+  timeout: 'Processing took too long.',
+  rate_limited: 'The transcription service is busy.',
+  unavailable: 'The transcription service could not be reached.',
+  auth: 'The transcription service refused its credentials.',
+  invalid_output: 'The transcription service sent an unusable answer.',
+  rejected: 'The transcription service refused the recording.',
+};
+/** Why a background job failed, in words. */
+export const describeJobError = (code: string): string => (Object.hasOwn(JOB_ERRORS, code) ? JOB_ERRORS[code]! : `Error: ${code.replaceAll('_', ' ')}.`);
+
 export type AnswerPart = { kind: 'text'; value: string } | { kind: 'cite'; id: string };
 
 /**
