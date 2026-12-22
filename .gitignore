@@ -9,6 +9,11 @@ coverage/
 .env
 .env.*
 !.env.example
+production.env
+infra/docker/certs/
+
+# Database backups contain customer data
+backups/
 
 # Generated synthetic datasets (regenerate with `pnpm fixtures:generate`)
 fixtures/generated/
@@ -18,4 +23,6 @@ eval-results/
 test-results/
 playwright-report/
 .stryker-tmp/
-reports/
+# Mutation reports only: docs/reports holds the QA reports and belongs in the repository.
+/packages/*/reports/
+/apps/*/reports/
