@@ -40,10 +40,28 @@ export interface PersistChunkResult {
   insertedExternalIds: string[];
   duplicates: number;
   conflicts: RowRejection[];
+  /** True if the sink already stored `conflicts` as rejections in the chunk's own transaction. */
+  conflictsPersisted?: boolean;
 }
 
-/** Persistence port. The database package implements it; tests use an in-memory sink. */
+/** Batch counters as they stand once a sink write commits. */
+export interface CommittedCounts {
+  /** Rows read so far (at least accepted + duplicates + rejected). */
+  totalRows: number;
+  accepted: number;
+  duplicates: number;
+  rejected: number;
+  segments: number;
+  redactionCounts: RedactionCounts;
+}
+
+/**
+ * Persistence port. The database package implements it; tests use an in-memory sink.
+ *
+ * `project` (for a chunk) and `committed` (for rejections) give the counters that are true once the
+ * write commits, so a transactional sink can store them atomically with the rows.
+ */
 export interface IngestionSink {
-  persistChunk(records: NormalizedConversation[]): Promise<PersistChunkResult>;
-  recordRejections(rejections: RowRejection[]): Promise<void>;
+  persistChunk(records: NormalizedConversation[], project?: (result: PersistChunkResult) => CommittedCounts): Promise<PersistChunkResult>;
+  recordRejections(rejections: RowRejection[], committed?: CommittedCounts): Promise<void>;
 }

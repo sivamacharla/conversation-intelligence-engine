@@ -20,6 +20,7 @@
   "dependencies": {
     "@cie/contracts": "workspace:*",
     "@cie/ingestion": "workspace:*",
+    "@cie/observability": "workspace:*",
     "@prisma/client": "6.19.3",
     "zod": "4.6.7"
   },

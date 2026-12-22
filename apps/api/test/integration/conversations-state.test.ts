@@ -97,7 +97,8 @@ describe('conversation detail', () => {
       batchId: string;
     }>();
     expect(detail.batchId).toBe(batchId);
-    expect(detail.versions.redaction).toBe('redact-v1');
+    // Remediation (D5) changed the masking rules, so the redaction version moved to redact-v2.
+    expect(detail.versions.redaction).toBe('redact-v2');
     detail.segments.forEach((s, i) => {
       expect(s.index).toBe(i);
       expect(detail.transcriptText.slice(s.charStart, s.charEnd)).toBe(s.text);
@@ -174,7 +175,13 @@ describe('fresh migration', () => {
   it('the test database was rebuilt from the committed migrations alone', async () => {
     const rows = await db().$queryRaw<Array<{ migration_name: string; finished_at: Date | null }>>`
       SELECT migration_name, finished_at FROM _prisma_migrations ORDER BY migration_name`;
-    expect(rows.map((r) => r.migration_name)).toEqual(['20261220000000_init', '20261220000100_agent_run_batch_tenant_fk']);
+    // Remediation added two migrations (ingestion_recovery, segment_redaction_spans); the list is still exact.
+    expect(rows.map((r) => r.migration_name)).toEqual([
+      '20261220000000_init',
+      '20261220000100_agent_run_batch_tenant_fk',
+      '20261221000000_ingestion_recovery',
+      '20261221000100_segment_redaction_spans',
+    ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);
   });
 });

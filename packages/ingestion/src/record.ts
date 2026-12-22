@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { RejectionCode } from '@cie/contracts';
 import type { IngestionLimits } from './limits';
-import { redactText } from './redact';
+import { mergeCounts, redactText, type RedactionCounts } from './redact';
 import { buildSegments } from './segment';
 import { normalizeSpeaker } from './speakers';
 import { collapseWhitespace, normalizeText } from './text';
@@ -58,14 +58,31 @@ function readExternalId(fields: Record<string, unknown>): string {
   return value.trim();
 }
 
-function readMetadata(fields: Record<string, unknown>, name: string): { raw: string | null; stored: string | null } {
+function readMetadata(
+  fields: Record<string, unknown>,
+  name: string,
+): { raw: string | null; stored: string | null; counts: RedactionCounts } {
   const value = optionalString(fields, name);
-  if (value === null) return { raw: null, stored: null };
+  if (value === null) return { raw: null, stored: null, counts: {} };
   const collapsed = collapseWhitespace(value);
   if (!METADATA.test(collapsed)) {
     throw new RowError('invalid_field', name, `${name} must be 1-64 letters, digits, spaces or simple punctuation`);
   }
-  return { raw: collapsed, stored: redactText(collapsed).text };
+  // Masks in metadata count towards the conversation's (and batch's) redaction counts (D14).
+  const redacted = redactText(collapsed);
+  return { raw: collapsed, stored: redacted.text, counts: redacted.counts };
+}
+
+/** Timestamps inside one conversation must never go backwards (PD4); equal values are allowed. */
+function assertForward(turns: readonly RawTurn[], field: (i: number) => string): void {
+  let previous = -1;
+  turns.forEach((turn, i) => {
+    if (turn.startMs === null) return;
+    if (turn.startMs < previous) {
+      throw new RowError('invalid_field', field(i), 'timestamps must not go backwards; fix the order or remove the timestamp');
+    }
+    previous = turn.startMs;
+  });
 }
 
 function readTurns(fields: Record<string, unknown>, limits: IngestionLimits): RawTurn[] {
@@ -83,7 +100,16 @@ function readTurns(fields: Record<string, unknown>, limits: IngestionLimits): Ra
     if (transcript.length > limits.maxTranscriptChars) {
       throw new RowError('transcript_too_long', 'transcript', `transcript exceeds ${limits.maxTranscriptChars} characters`);
     }
-    return parseTranscriptText(transcript);
+    const turns = parseTranscriptText(transcript);
+    if (turns.some((t) => t.invalidTimestamp)) {
+      throw new RowError(
+        'invalid_field',
+        'transcript',
+        'transcript has a [mm:ss] or [h:mm:ss] timestamp that is not a valid time (seconds and minutes 0-59, at most 24 h)',
+      );
+    }
+    assertForward(turns, () => 'transcript');
+    return turns;
   }
   const segments = fields.segments;
   if (!Array.isArray(segments)) throw new RowError('invalid_field', 'segments', 'segments must be an array');
@@ -91,7 +117,7 @@ function readTurns(fields: Record<string, unknown>, limits: IngestionLimits): Ra
     throw new RowError('too_many_segments', 'segments', `segments exceeds ${limits.maxSegments} entries`);
   }
   let total = 0;
-  return segments.map((item: unknown, i): RawTurn => {
+  const turns = segments.map((item: unknown, i): RawTurn => {
     const field = `segments[${i}]`;
     if (item === null || typeof item !== 'object' || Array.isArray(item)) {
       throw new RowError('invalid_field', field, `${field} must be an object`);
@@ -113,6 +139,8 @@ function readTurns(fields: Record<string, unknown>, limits: IngestionLimits): Ra
     }
     return { speakerLabel: typeof speaker === 'string' ? speaker : null, text: seg.text, startMs, endMs };
   });
+  assertForward(turns, (i) => `segments[${i}].start_ms`);
+  return turns;
 }
 
 function hashCanonical(parts: unknown): string {
@@ -133,7 +161,7 @@ export function normalizeRecord(raw: RawRecord, limits: IngestionLimits): Record
 
     const meta = Object.fromEntries(METADATA_FIELDS.map((name) => [name, readMetadata(raw.fields, name)])) as Record<
       (typeof METADATA_FIELDS)[number],
-      { raw: string | null; stored: string | null }
+      ReturnType<typeof readMetadata>
     >;
 
     const turns = readTurns(raw.fields, limits);
@@ -152,8 +180,16 @@ export function normalizeRecord(raw: RawRecord, limits: IngestionLimits): Record
       meta.region.raw,
       meta.team.raw,
       meta.channel.raw,
-      turns.map((t) => [normalizeSpeaker(t.speakerLabel).role, normalizeText(t.text), t.startMs, t.endMs]),
+      turns.map((t) => {
+        const { role, label } = normalizeSpeaker(t.speakerLabel);
+        // For numbered speakers the number is the speaker's identity, so it is part of the hash (D12).
+        // Recognised roles hash by role only, which keeps every other conversation's hash unchanged.
+        return role === 'unknown' && label !== null
+          ? [role, normalizeText(t.text), t.startMs, t.endMs, label]
+          : [role, normalizeText(t.text), t.startMs, t.endMs];
+      }),
     ]);
+    for (const name of METADATA_FIELDS) mergeCounts(redactionCounts, meta[name].counts);
 
     return {
       ok: true,

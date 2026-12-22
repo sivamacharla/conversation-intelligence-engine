@@ -1,6 +1,12 @@
+import { findDuplicateKey } from './json-keys';
 import type { IngestionLimits } from './limits';
 import { splitLines } from './lines';
 import type { ParsedRow } from './types';
+
+const KNOWN_FIELDS = new Set([
+  'external_id', 'started_at', 'timezone', 'product', 'region', 'team', 'channel', 'transcript', 'segments',
+  'speaker', 'role', 'text', 'start_ms', 'end_ms',
+]);
 
 export async function* parseJsonl(source: AsyncIterable<Buffer>, limits: IngestionLimits): AsyncGenerator<ParsedRow> {
   for await (const line of splitLines(source, limits.maxLineBytes)) {
@@ -23,6 +29,16 @@ export async function* parseJsonl(source: AsyncIterable<Buffer>, limits: Ingesti
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       yield { kind: 'rejection', rejection: { rowNumber, externalId: null, code: 'not_an_object', field: null, message: 'each line must be a JSON object' } };
+      continue;
+    }
+    const duplicate = findDuplicateKey(text);
+    if (duplicate !== null) {
+      // Only known field names are echoed; an arbitrary key could itself be data.
+      const name = KNOWN_FIELDS.has(duplicate) ? ` "${duplicate}"` : '';
+      yield {
+        kind: 'rejection',
+        rejection: { rowNumber, externalId: null, code: 'duplicate_key', field: name ? duplicate : null, message: `object has a duplicate key${name}; each field may appear once` },
+      };
       continue;
     }
     yield { kind: 'record', raw: { rowNumber, fields: parsed as Record<string, unknown> } };

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ApiError } from '../api';
-import { splitRedactions } from '../format';
+import { splitBySpans, splitRedactions, type MaskSpan } from '../format';
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return (
@@ -47,14 +47,25 @@ export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge status-${status}`}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
-export function RedactedText({ text }: { text: string }) {
+/**
+ * Marks masks in `text`. With `spans` (recorded by the server) only those are marked; with
+ * `spans === null` (segments stored before positions were recorded) placeholders are matched by
+ * pattern and labelled as such. Without the prop the text is shown as is.
+ */
+export function RedactedText({ text, spans }: { text: string; spans?: readonly MaskSpan[] | null }) {
+  if (spans === undefined) return <span>{text}</span>;
+  const parts = spans === null ? splitRedactions(text) : splitBySpans(text, spans);
   return (
     <>
-      {splitRedactions(text).map((part, i) =>
+      {parts.map((part, i) =>
         part.kind === 'text' ? (
           <span key={i}>{part.value}</span>
         ) : (
-          <mark key={i} className="redaction" title={`${part.type} removed before storage`}>
+          <mark
+            key={i}
+            className="redaction"
+            title={spans === null ? `${part.type} placeholder (stored before mask positions were recorded)` : `${part.type} removed before storage`}
+          >
             {part.value}
           </mark>
         ),

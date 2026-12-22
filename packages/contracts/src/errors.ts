@@ -4,10 +4,14 @@ import { z } from 'zod';
 export const ERROR_CODES = {
   unauthenticated: 401,
   forbidden: 403,
+  /** Access was removed while an upload was running; rows committed before that are kept. */
+  authorization_revoked: 403,
   csrf_header_missing: 403,
   not_found: 404,
   conflict: 409,
   idempotency_key_reused: 409,
+  /** Another request with this Idempotency-Key is still running. Retry after `Retry-After` seconds. */
+  idempotency_request_in_progress: 409,
   payload_too_large: 413,
   unsupported_media_type: 415,
   validation_failed: 422,
@@ -15,6 +19,8 @@ export const ERROR_CODES = {
   rate_limited: 429,
   internal_error: 500,
   service_unavailable: 503,
+  /** Ingestion stopped before it finished (lost lease or interrupted upload). Retrying with the same key recovers. */
+  ingestion_interrupted: 503,
 } as const satisfies Record<string, number>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

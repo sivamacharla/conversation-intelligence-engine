@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { AppError, PageQuery, Uuid, type IngestionLimitsDto, type UploadResultDto } from '@cie/contracts';
-import { getBatch, listBatches, listRejections, runIngestionBatch, type PrismaClient } from '@cie/db';
+import { getBatch, listBatches, listRejections, runIngestionBatch, UploadInterruptedError, type PrismaClient } from '@cie/db';
 import { ACCEPTED_EXTENSIONS, IngestionFileError } from '@cie/ingestion';
 import type { FastifyPluginCallback } from 'fastify';
 import { z } from 'zod';
@@ -48,12 +48,37 @@ export const ingestionRoutes: FastifyPluginCallback<{ prisma: PrismaClient; conf
         throw new AppError('unsupported_media_type', 'Send the file as multipart/form-data in a field named "file".');
       }
       const idempotencyKey = idempotencyKeyOf(request.headers['idempotency-key']);
-      const part = await request.file();
-      if (!part) throw new AppError('invalid_file', 'No file was attached. Use a form field named "file".');
+
+      // A client that disconnects mid-upload never ends the multipart stream, which left the handler
+      // (and the batch) waiting forever. The response closing before it was sent is the signal.
+      let onDisconnect: (() => void) | null = null;
+      const disconnected = new Promise<never>((_resolve, reject) => {
+        onDisconnect = () => {
+          if (!reply.raw.writableEnded) reject(new UploadInterruptedError());
+        };
+        reply.raw.once('close', onDisconnect);
+      });
+      disconnected.catch(() => undefined);
+      const stopWatching = () => {
+        if (onDisconnect) reply.raw.off('close', onDisconnect);
+      };
+
+      const part = await Promise.race([request.file(), disconnected]).catch((error: unknown) => {
+        stopWatching();
+        throw error;
+      });
+      if (!part) {
+        stopWatching();
+        throw new AppError('invalid_file', 'No file was attached. Use a form field named "file".');
+      }
 
       // The pipeline reads from a PassThrough so that stopping early never destroys the multipart
       // stream; the rest of the request is drained in `finally` so the connection can finish cleanly.
       const source = new PassThrough();
+      disconnected.catch((error: unknown) => {
+        source.destroy(error as Error);
+        part.file.destroy();
+      });
       part.file.on('error', (error: Error & { code?: string }) => {
         // A multipart size-limit error is the same whole-file problem the pipeline reports itself.
         source.destroy(
@@ -73,8 +98,13 @@ export const ingestionRoutes: FastifyPluginCallback<{ prisma: PrismaClient; conf
           source,
           limits,
           idempotencyKey,
+          guard: { userId: auth.userId, sessionId: auth.sessionId, permission: 'ingestion:create' },
+          leaseMs: config.ingestLeaseMs,
+          idempotencyWaitMs: config.idempotencyWaitMs,
+          onRetry: (info) => request.log.warn(info, 'retrying chunk transaction'),
         });
       } finally {
+        stopWatching();
         part.file.unpipe(source);
         if (!part.file.readableEnded) part.file.resume();
       }

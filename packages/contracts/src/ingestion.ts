@@ -11,6 +11,7 @@ export const IngestionBatchStatusSchema = z.enum(INGESTION_BATCH_STATUSES);
 export const REJECTION_CODES = [
   'malformed_csv_row',
   'malformed_json',
+  'duplicate_key',
   'line_too_long',
   'not_an_object',
   'missing_field',
@@ -58,6 +59,8 @@ export const IngestionBatchDto = z.object({
   counts: IngestionCountsDto,
   redactions: z.record(z.string(), z.number().int()),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  /** Set when this batch is a retry that took over the Idempotency-Key of an earlier failed batch. */
+  retryOf: z.string().nullable(),
   versions: z.object({ schema: z.string(), parser: z.string(), redaction: z.string() }),
   createdBy: z.object({ id: z.string(), email: z.string() }).nullable(),
   createdAt: z.string(),

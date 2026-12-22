@@ -9,10 +9,29 @@ export {
 } from './auth';
 export { createPrismaClient, isUniqueViolation, Prisma, PrismaClient, type Db, type PrismaLogHandler } from './client';
 export { decodeCursor, encodeCursor } from './cursor';
-export { createPrismaIngestionSink, previewOf } from './ingestion-sink';
-export { runIngestionBatch, sanitizeFileName, type RunIngestionInput, type RunIngestionResult } from './ingestion-service';
+export {
+  AuthorizationRevokedError,
+  BatchNotActiveError,
+  createPrismaIngestionSink,
+  isRetryableTransactionError,
+  previewOf,
+  type RetryInfo,
+  type UploaderGuard,
+} from './ingestion-sink';
+export {
+  DEFAULT_IDEMPOTENCY_WAIT_MS,
+  DEFAULT_LEASE_MS,
+  HEAD_BYTES,
+  runIngestionBatch,
+  sanitizeFileName,
+  UploadInterruptedError,
+  type RunIngestionInput,
+  type RunIngestionResult,
+} from './ingestion-service';
+export { INTERRUPTED_CODE, reconcileStaleBatches, startReconciler, touchBatch } from './reconcile';
 export {
   conversationFacets,
+  escapeLike,
   getBatch,
   getConversation,
   InvalidCursorError,

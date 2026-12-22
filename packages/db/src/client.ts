@@ -1,9 +1,11 @@
+import { sqlStateOf, toSafeLogMessage } from '@cie/observability';
 import { Prisma, PrismaClient } from '@prisma/client';
 
 export { Prisma, PrismaClient };
 export type Db = PrismaClient | Prisma.TransactionClient;
 
-export type PrismaLogHandler = (level: 'warn' | 'error', message: string, target: string) => void;
+/** `message` is already reduced to a log-safe form; `sqlState` is set when an allowlisted code was found. */
+export type PrismaLogHandler = (level: 'warn' | 'error', message: string, target: string, sqlState?: string) => void;
 
 /** Prisma only logs warnings and errors; query logging stays off so parameters never reach logs. */
 export function createPrismaClient(databaseUrl?: string, onLog?: PrismaLogHandler): PrismaClient {
@@ -15,8 +17,9 @@ export function createPrismaClient(databaseUrl?: string, onLog?: PrismaLogHandle
     ],
   });
   if (onLog) {
-    client.$on('warn', (e) => onLog('warn', e.message, e.target));
-    client.$on('error', (e) => onLog('error', e.message, e.target));
+    // Engine messages can quote statement arguments and failing rows, so only a safe summary is passed on.
+    client.$on('warn', (e) => onLog('warn', toSafeLogMessage(e.message), e.target, sqlStateOf(e.message)));
+    client.$on('error', (e) => onLog('error', toSafeLogMessage(e.message), e.target, sqlStateOf(e.message)));
   }
   return client;
 }

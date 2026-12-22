@@ -11,10 +11,15 @@ system has not been externally reviewed. Do not load real customer data into it.
 | Over-privileged role | Permission map in `contracts/auth.ts`. The role is re-read from the membership on every request | viewer upload → 403; membership removal → 401 |
 | Stolen session token from the DB | Only the SHA-256 hash is stored; tokens are 256-bit random | test checks the cookie does not contain the stored hash |
 | CSRF | `SameSite=Strict` cookie, plus `X-CIE-Client: web` required on cookie-authenticated mutations. CORS allowlist | cookie POST without header → 403 |
-| PII persisted or logged | Redaction runs before storage. Logs carry route patterns, not URLs. The pino scrubber masks PII in every string. Credentials are censored by path | integration test greps DB, API responses and captured logs for every planted value |
+| PII persisted or logged | Redaction runs before storage, on a Unicode-folded view of the text (full-width and other decimal digits, Unicode dashes and spaces). Logs carry route patterns, not URLs. The pino scrubber masks PII in every string. Credentials are censored by path | integration test greps DB, API responses and captured logs for every planted value; `remediation.test.ts` (D5) |
+| Transcript data or identifiers in error logs | Unexpected errors are logged as type, allowlisted codes (Prisma code, SQLSTATE) and stack frames only, never the message: ORM and driver messages quote statement arguments and failing rows. Prisma engine events are reduced to plain one-line text | fault-injection test whose database error quotes the row (`remediation.test.ts`, D4); `safe-error.test.ts` |
+| Upload continues after access is removed | Membership, role and session are re-checked inside every write transaction; writing stops at the next chunk with `403 authorization_revoked` | `remediation.test.ts` (PD2) |
+| Idempotency key used to get a false success | A key's batch only replays success for a completed batch with the same file hash; failed batches replay their error or are recovered; different files get 409 | `remediation.test.ts`, `audit-regressions.test.ts` (D1) |
 | Oversized or hostile files | Content-Length precheck. Streaming byte meter. Line, row, segment and transcript limits. Binary/audio detection. Rows that fail validation are rejected one by one | ingestion unit and integration tests |
 | Rejections echoing data | Rejection messages describe the rule, never the value | test asserts the bad value is absent |
 | Prototype pollution through CSV headers | csv-parse ≥ 7.0.2. Headers named `__proto__`, `constructor` and `prototype` are renamed to ignored columns | `pipeline.test.ts` |
+| Inherited object properties as speaker roles | Speaker labels are looked up in a `Map` and the role is validated against the four allowed values before storage | `independent-edge-cases.test.ts`, `remediation.test.ts` (D3) |
+| Ambiguous input resolved silently | Duplicate JSON keys, duplicate CSV columns, invalid UTF-8, out-of-range or backward transcript times, nonexistent or ambiguous local times and contradictory offsets are rejected, not guessed | `remediation.test.ts` (D13-D17, PD1, PD3, PD4) |
 | Brute force or abuse | Per-IP rate limits: global, upload and login, all configurable | 429 test |
 | Demo login left on in production | Config refuses `DEMO_LOGIN_ENABLED=true` with `NODE_ENV=production`, and the default is off | `config.test.ts` |
 | Prompt injection in transcripts | No LLM runs in milestone 1. Transcript text is stored and displayed as data (React escapes it). Milestone 2 will add instruction/data separation and output validation | n/a yet |
@@ -26,8 +31,16 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 
 - **Names and street addresses.** It has no named-entity recognition. "My name is Jordan Lee" is stored as written.
 - **Non-US formats.** Phone numbers, national IDs and postcodes outside common US shapes may pass.
+- **Unicode coverage.** Matching folds BMP decimal digits (full-width, Arabic-Indic, Devanagari and
+  the rest), full-width ASCII, Unicode dashes and minus signs, and Unicode spaces. Digits outside the
+  BMP (for example mathematical bold digits) and look-alike letters (Cyrillic "о" for "o" in an
+  email) are not folded.
 - **Unusual spoken identifiers**, such as letters mixed with digit words ("A as in apple, seven, two…"),
-  digit runs split across speaker turns, or spelled-out emails ("pat at example dot com").
+  digit runs split across speaker turns, or spelled-out emails ("pat at example dot com"). A number
+  wrapped onto the next line *within* one turn is caught.
+- **Literal placeholders.** Text such as "[SSN]" typed by a customer is kept as written. It is not
+  counted and not marked in the UI; only masks with a recorded span are (`transcript_segments.redactions`).
+  Segments ingested before spans were recorded have `redactions = NULL` and are marked by pattern.
 - **Short numbers.** Account and date-of-birth rules need a nearby label. Bare numbers under 9 digits are kept.
 - **Over-masking.** Long order or ticket numbers may be masked as `[NUMBER]`. The log scrubber also
   masks IP-like strings in log lines, including the server's own bind address.
@@ -51,6 +64,11 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
   so a production web host would need one.
 - **Large uploads block their request.** Ingestion runs inside the HTTP request. A 25 MB upload holds
   that request until processing ends. Milestone 2 moves this to a worker.
+- **Recovery compares only the first 64 KiB.** When a key's batch failed before the whole file was
+  received, a retry is accepted if the first 64 KiB match. Later differences are caught row by row
+  (`external_id_conflict`), not as a 409.
+- **Lease timing.** An interrupted batch is failed only after its lease runs out (default 30 s),
+  so a retry inside that window gets `409 idempotency_request_in_progress`.
 
 ## Local credentials
 

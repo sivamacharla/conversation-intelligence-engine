@@ -13,6 +13,10 @@ const Env = z.object({
   DEMO_LOGIN_ENABLED: z.enum(['true', 'false']).default('false'),
   INGEST_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).max(200 * 1024 * 1024).default(DEFAULT_LIMITS.maxUploadBytes),
   INGEST_MAX_ROWS: z.coerce.number().int().min(1).max(200_000).default(DEFAULT_LIMITS.maxRows),
+  // A running batch whose heartbeat is older than this is failed as interrupted (and can then be resumed).
+  INGEST_LEASE_SECONDS: z.coerce.number().int().min(2).max(3600).default(30),
+  // How long a request whose Idempotency-Key belongs to a running upload waits for it before a 409.
+  INGEST_IDEMPOTENCY_WAIT_MS: z.coerce.number().int().min(0).max(60_000).default(5_000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(300),
   RATE_LIMIT_UPLOADS_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(10),
   RATE_LIMIT_LOGINS_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(20),
@@ -29,6 +33,8 @@ export interface AppConfig {
   sessionTtlMs: number;
   demoLoginEnabled: boolean;
   ingest: IngestionLimits;
+  ingestLeaseMs: number;
+  idempotencyWaitMs: number;
   rateLimit: { globalPerMin: number; uploadsPerMin: number; loginsPerMin: number };
   llmProvider: 'mock';
 }
@@ -55,6 +61,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlMs: e.SESSION_TTL_HOURS * 3_600_000,
     demoLoginEnabled,
     ingest: { ...DEFAULT_LIMITS, maxUploadBytes: e.INGEST_MAX_UPLOAD_BYTES, maxRows: e.INGEST_MAX_ROWS },
+    ingestLeaseMs: e.INGEST_LEASE_SECONDS * 1000,
+    idempotencyWaitMs: e.INGEST_IDEMPOTENCY_WAIT_MS,
     rateLimit: { globalPerMin: e.RATE_LIMIT_MAX, uploadsPerMin: e.RATE_LIMIT_UPLOADS_PER_MIN, loginsPerMin: e.RATE_LIMIT_LOGINS_PER_MIN },
     llmProvider: e.LLM_PROVIDER,
   };

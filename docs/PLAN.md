@@ -33,7 +33,7 @@ company. All transcript data is synthetic.
 - [x] `apps/web`: demo login, ingestion drop zone, batch list and detail, conversation explorer and detail.
 - [x] Tests: malformed input, duplicates and replay, conflicts, tenant isolation, PII absence
       (database, API responses, logs), state transitions, fresh-database migration.
-- [x] CI workflow file (lint, typecheck, unit, integration with Postgres, build). Not yet run on GitHub.
+- [x] CI workflow file (lint, typecheck, unit, integration with Postgres, build). Passed on GitHub for `6d215d5`.
 
 ### Milestone 2: Custom AI engine
 

@@ -22,6 +22,14 @@ import {
 
 const creator = { select: { id: true, email: true } } as const;
 
+/**
+ * Prisma's `contains` becomes ILIKE '%value%' without escaping LIKE metacharacters, so "%" and "_"
+ * would match anything (D8). PostgreSQL's default LIKE escape character is the backslash.
+ */
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 /** Thrown for a cursor that does not decode; the API maps it to 422. */
 export class InvalidCursorError extends Error {}
 
@@ -95,7 +103,7 @@ export async function listConversations(
     ...(query.from || query.to
       ? { startedAt: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lt: new Date(query.to) } : {}) } }
       : {}),
-    ...(query.q ? { transcriptText: { contains: query.q, mode: 'insensitive' } } : {}),
+    ...(query.q ? { transcriptText: { contains: escapeLike(query.q), mode: 'insensitive' } } : {}),
     AND: [timeIdAfter(query.cursor, 'startedAt')],
   };
   const rows = await prisma.conversation.findMany({

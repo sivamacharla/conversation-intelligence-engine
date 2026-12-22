@@ -22,6 +22,8 @@
     "typecheck": "node scripts/run-with-env.mjs pnpm -r typecheck && tsc -p tsconfig.json",
     "test": "node scripts/run-with-env.mjs pnpm -r test",
     "test:integration": "node scripts/run-with-env.mjs pnpm --filter @cie/api test:integration",
+    "test:e2e": "node scripts/run-with-env.mjs pnpm --filter @cie/web test:e2e",
+    "test:load": "node scripts/run-with-env.mjs pnpm --filter @cie/api test:load",
     "build": "node scripts/run-with-env.mjs pnpm -r build",
     "audit:deps": "node scripts/run-with-env.mjs pnpm audit --prod"
   },

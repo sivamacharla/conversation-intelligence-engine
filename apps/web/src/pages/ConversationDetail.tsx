@@ -39,7 +39,7 @@ export function ConversationDetailPage() {
                   </span>
                 </div>
                 <p>
-                  <RedactedText text={s.text} />
+                  <RedactedText text={s.text} spans={s.redactions} />
                 </p>
               </li>
             ))}

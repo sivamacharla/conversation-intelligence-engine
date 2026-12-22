@@ -1,19 +1,46 @@
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { basename } from 'node:path';
-import { AppError, SCHEMA_VERSION } from '@cie/contracts';
+import { AppError, SCHEMA_VERSION, type ErrorCode } from '@cie/contracts';
 import {
   IngestionFileError,
   ingestStream,
   PARSER_VERSION,
+  progressOf,
   REDACTION_VERSION,
   scrubPii,
   type IngestionLimits,
   type IngestionSummary,
 } from '@cie/ingestion';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import type { IngestionBatch, Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from './client';
-import { createPrismaIngestionSink } from './ingestion-sink';
+import {
+  AuthorizationRevokedError,
+  BatchNotActiveError,
+  createPrismaIngestionSink,
+  type RetryInfo,
+  type UploaderGuard,
+} from './ingestion-sink';
+import { INTERRUPTED_CODE, INTERRUPTED_MESSAGE, reconcileStaleBatches, touchBatch } from './reconcile';
 import { transitionBatch } from './transitions';
+
+/** Bytes fingerprinted early (`head_sha256`) so an interrupted upload can be compared on retry. */
+export const HEAD_BYTES = 64 * 1024;
+export const DEFAULT_LEASE_MS = 30_000;
+export const DEFAULT_IDEMPOTENCY_WAIT_MS = 5_000;
+const POLL_MS = 100;
+/** Returned by UploadReader.readAll when the upload is over the size limit. */
+const TOO_LARGE = Symbol('too_large');
+
+/** Failures caused by the file itself: retrying the same file fails the same way. */
+const FILE_FAILURES = new Set<string>(['unsupported_media_type', 'invalid_file', 'payload_too_large']);
+
+/** Raised by the caller (the HTTP route) when the client disconnects before the upload finished. */
+export class UploadInterruptedError extends Error {
+  constructor() {
+    super('The client disconnected before the upload finished.');
+    this.name = 'UploadInterruptedError';
+  }
+}
 
 export interface RunIngestionInput {
   organizationId: string;
@@ -23,11 +50,20 @@ export interface RunIngestionInput {
   limits: IngestionLimits;
   idempotencyKey?: string | null;
   chunkSize?: number;
+  /** Re-checked inside every write transaction; a revoked uploader stops at the next boundary. */
+  guard?: UploaderGuard;
+  /** Lease of the running batch; once its heartbeat is older than this, any process may fail it. */
+  leaseMs?: number;
+  /** How long a request whose key belongs to a running batch waits for it before answering 409. */
+  idempotencyWaitMs?: number;
+  onRetry?: (info: RetryInfo) => void;
 }
 
 export interface RunIngestionResult {
   batchId: string;
   replayed: boolean;
+  /** Set when this request recovered an earlier failed batch with the same key. */
+  retryOf: string | null;
 }
 
 /** File names can carry personal data, so they are reduced to a redacted base name. */
@@ -42,7 +78,6 @@ function countsFrom(summary: IngestionSummary): Prisma.IngestionBatchUpdateManyM
   return {
     format: summary.format,
     byteSize: summary.byteSize,
-    fileSha256: summary.fileSha256,
     totalRows: summary.totalRows,
     acceptedCount: summary.accepted,
     duplicateCount: summary.duplicates,
@@ -53,84 +88,333 @@ function countsFrom(summary: IngestionSummary): Prisma.IngestionBatchUpdateManyM
 }
 
 /**
+ * Reads the upload once, in a single pass, while fingerprinting it: SHA-256 of the first 64 KiB
+ * (`headSha`) and of everything (`fullSha`, once the end is reached). Bytes read before the
+ * ingestion pipeline starts are buffered and replayed to it, so deciding what to do with a reused
+ * key never needs a second pass over the file.
+ */
+class UploadReader {
+  private readonly iterator: AsyncIterator<Buffer | string>;
+  private readonly full: Hash = createHash('sha256');
+  private readonly head: Hash = createHash('sha256');
+  private headBytes = 0;
+  private buffered: Buffer[] = [];
+  bytes = 0;
+  done = false;
+  /** The upload went past the size limit (counted here, or reported by the multipart parser). */
+  tooLarge = false;
+  headSha: string | null = null;
+  fullSha: string | null = null;
+
+  constructor(
+    source: AsyncIterable<Buffer | string>,
+    private readonly maxBytes: number,
+  ) {
+    this.iterator = source[Symbol.asyncIterator]();
+  }
+
+  private finishHead() {
+    if (this.headSha === null) this.headSha = this.head.digest('hex');
+  }
+
+  private async next(): Promise<Buffer | null> {
+    if (this.done) return null;
+    const n = await this.iterator.next();
+    if (n.done) {
+      this.done = true;
+      this.finishHead();
+      this.fullSha = this.full.digest('hex');
+      return null;
+    }
+    const buf = typeof n.value === 'string' ? Buffer.from(n.value, 'utf8') : n.value;
+    this.bytes += buf.length;
+    this.full.update(buf);
+    if (this.headSha === null) {
+      const take = Math.min(buf.length, HEAD_BYTES - this.headBytes);
+      this.head.update(buf.subarray(0, take));
+      this.headBytes += take;
+      if (this.headBytes >= HEAD_BYTES) this.finishHead();
+    }
+    return buf;
+  }
+
+  /** Like next(), but a size-limit error from the source only marks the upload as too large. */
+  private async nextForComparison(): Promise<Buffer | null> {
+    if (this.tooLarge) return null;
+    try {
+      const buf = await this.next();
+      if (this.bytes > this.maxBytes) this.tooLarge = true;
+      return this.tooLarge ? null : buf;
+    } catch (error) {
+      if (error instanceof IngestionFileError && error.code === 'payload_too_large') {
+        this.tooLarge = true;
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** Reads (and buffers) until the head fingerprint is known. */
+  async readHead(): Promise<string> {
+    while (this.headSha === null) {
+      const buf = await this.nextForComparison();
+      if (!buf) break;
+      this.buffered.push(buf);
+    }
+    return this.headSha ?? this.head.copy().digest('hex');
+  }
+
+  /** Reads everything that is left, keeping only the hash. Returns TOO_LARGE past the upload limit. */
+  async readAll(): Promise<string | typeof TOO_LARGE> {
+    this.buffered = [];
+    while (await this.nextForComparison());
+    return this.tooLarge ? TOO_LARGE : this.fullSha!;
+  }
+
+  /** The upload from its first byte, for the pipeline. `onHead` runs once the head fingerprint is known. */
+  async *stream(onHead: (sha: string) => Promise<void>): AsyncGenerator<Buffer> {
+    let reported = false;
+    const report = async () => {
+      if (!reported && this.headSha !== null) {
+        reported = true;
+        await onHead(this.headSha);
+      }
+    };
+    const replay = this.buffered;
+    this.buffered = [];
+    for (const buf of replay) yield buf;
+    await report();
+    for (let buf = await this.next(); buf; buf = await this.next()) {
+      await report();
+      yield buf;
+    }
+    await report();
+  }
+}
+
+type BatchRow = Pick<
+  IngestionBatch,
+  'id' | 'status' | 'fileSha256' | 'headSha256' | 'errorCode' | 'errorMessage' | 'retryOfBatchId'
+>;
+const BATCH_SELECT = {
+  id: true,
+  status: true,
+  fileSha256: true,
+  headSha256: true,
+  errorCode: true,
+  errorMessage: true,
+  retryOfBatchId: true,
+} as const;
+
+const isRunning = (status: string) => status === 'received' || status === 'processing';
+
+function keyReused(batchId: string): AppError {
+  return new AppError('idempotency_key_reused', 'This Idempotency-Key was already used for a different file.', { batchId });
+}
+
+/**
  * Creates a batch, streams the file into it, and moves the batch through its state machine.
  *
- * - With an Idempotency-Key that was already used, the original batch is returned. If the stored
- *   file hash differs from this upload's, a 409 is raised instead.
- * - Whole-file errors mark the batch `failed` (so it stays visible) and are re-thrown as AppError.
+ * Idempotency-Key rules (docs/API.md):
+ * - Key unused: a new batch is created (201).
+ * - Key held by a running batch: wait up to `idempotencyWaitMs` for it to finish, then answer as
+ *   below; if it is still running, 409 `idempotency_request_in_progress` (with a retry delay).
+ * - Key of a completed batch: same file, 200 replay; different file, 409 `idempotency_key_reused`.
+ * - Key of a batch that failed because of the file (415, 413, 422): same file, the original error
+ *   again (with `details.replayed`); different file, 409. Never a success.
+ * - Key of a batch that failed for another reason (interrupted, revoked access, internal error):
+ *   the same upload recovers. The key moves to a new batch linked by `retryOf`, rows the failed
+ *   attempt committed count as duplicates, and the response is 201. If the first 64 KiB differ
+ *   from the failed upload's, 409 instead.
  */
 export async function runIngestionBatch(prisma: PrismaClient, input: RunIngestionInput): Promise<RunIngestionResult> {
-  const { organizationId, idempotencyKey } = input;
+  const { organizationId } = input;
+  const key = input.idempotencyKey ?? null;
+  const leaseMs = input.leaseMs ?? DEFAULT_LEASE_MS;
+  const reader = new UploadReader(input.source, input.limits.maxUploadBytes);
 
-  const replay = async (existing: { id: string; fileSha256: string | null }): Promise<RunIngestionResult> => {
-    const hash = createHash('sha256');
-    for await (const chunk of input.source) hash.update(chunk);
-    if (existing.fileSha256 && existing.fileSha256 !== hash.digest('hex')) {
-      throw new AppError('idempotency_key_reused', 'This Idempotency-Key was already used for a different file.', {
-        batchId: existing.id,
+  if (!key) return ingest(prisma, input, reader, await createBatch(prisma, input, null, null), null);
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const existing = await prisma.ingestionBatch.findUnique({
+      where: { organizationId_idempotencyKey: { organizationId, idempotencyKey: key } },
+      select: BATCH_SELECT,
+    });
+    if (!existing) {
+      const created = await createBatch(prisma, input, key, null);
+      if (created) return ingest(prisma, input, reader, created, null);
+      continue; // Another request took the key first.
+    }
+    const settled = isRunning(existing.status) ? await waitForBatch(prisma, input, existing, reader, leaseMs) : existing;
+    if (isRunning(settled.status)) {
+      throw new AppError('idempotency_request_in_progress', 'An upload with this Idempotency-Key is still being processed. Retry shortly.', {
+        batchId: settled.id,
+        retryAfterSeconds: Math.max(1, Math.ceil(leaseMs / 6000)),
       });
     }
-    return { batchId: existing.id, replayed: true };
-  };
-  const findByKey = (key: string) =>
-    prisma.ingestionBatch.findUnique({
-      where: { organizationId_idempotencyKey: { organizationId, idempotencyKey: key } },
-      select: { id: true, fileSha256: true },
-    });
-
-  if (idempotencyKey) {
-    const existing = await findByKey(idempotencyKey);
-    if (existing) return replay(existing);
-  }
-
-  let batchId: string;
-  try {
-    const batch = await prisma.ingestionBatch.create({
-      data: {
-        organizationId,
-        createdByUserId: input.userId,
-        fileName: sanitizeFileName(input.fileName),
-        idempotencyKey: idempotencyKey ?? null,
-        schemaVersion: SCHEMA_VERSION,
-        parserVersion: PARSER_VERSION,
-        redactionVersion: REDACTION_VERSION,
-      },
-      select: { id: true },
-    });
-    batchId = batch.id;
-  } catch (error) {
-    if (idempotencyKey && isUniqueViolation(error)) {
-      const existing = await findByKey(idempotencyKey);
-      if (existing) return replay(existing);
+    if (settled.status === 'completed' || settled.status === 'completed_with_errors') {
+      const sha = await reader.readAll();
+      if (sha === settled.fileSha256) return { batchId: settled.id, replayed: true, retryOf: settled.retryOfBatchId };
+      throw keyReused(settled.id);
     }
+    if (FILE_FAILURES.has(settled.errorCode ?? '')) {
+      const head = await reader.readHead();
+      const sha = await reader.readAll();
+      const tooLarge = settled.errorCode === 'payload_too_large';
+      const same = settled.fileSha256
+        ? sha === settled.fileSha256
+        : (settled.headSha256 === null || head === settled.headSha256) && (!tooLarge || sha === TOO_LARGE);
+      if (!same) throw keyReused(settled.id);
+      throw new AppError(settled.errorCode as ErrorCode, settled.errorMessage ?? 'This upload failed.', { batchId: settled.id, replayed: true });
+    }
+    // Interrupted, revoked or internal failure: the same upload may finish the job.
+    const head = await reader.readHead();
+    if (settled.headSha256 !== null && head !== settled.headSha256) throw keyReused(settled.id);
+    const created = await takeOverKey(prisma, input, key, settled.id);
+    if (created) return ingest(prisma, input, reader, created, settled.id);
+  }
+  throw new AppError('idempotency_request_in_progress', 'Another request is using this Idempotency-Key. Retry shortly.', {
+    retryAfterSeconds: 1,
+  });
+}
+
+/** Reads the head fingerprint while waiting for a running batch to finish (or to be found dead). */
+async function waitForBatch(prisma: PrismaClient, input: RunIngestionInput, batch: BatchRow, reader: UploadReader, leaseMs: number): Promise<BatchRow> {
+  await reader.readHead();
+  const deadline = Date.now() + (input.idempotencyWaitMs ?? DEFAULT_IDEMPOTENCY_WAIT_MS);
+  let current = batch;
+  for (;;) {
+    await reconcileStaleBatches(prisma, { leaseMs, only: { id: current.id, organizationId: input.organizationId } });
+    const fresh = await prisma.ingestionBatch.findUnique({ where: { id: current.id }, select: BATCH_SELECT });
+    if (!fresh) return current;
+    current = fresh;
+    if (!isRunning(current.status) || Date.now() >= deadline) return current;
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+}
+
+async function createBatch(prisma: PrismaClient, input: RunIngestionInput, key: string | null, retryOf: string | null): Promise<string>;
+async function createBatch(prisma: PrismaClient, input: RunIngestionInput, key: string, retryOf: string | null): Promise<string | null>;
+async function createBatch(prisma: PrismaClient, input: RunIngestionInput, key: string | null, retryOf: string | null): Promise<string | null> {
+  try {
+    const batch = await prisma.ingestionBatch.create({ data: batchData(input, key, retryOf), select: { id: true } });
+    return batch.id;
+  } catch (error) {
+    if (key && isUniqueViolation(error)) return null;
     throw error;
   }
+}
 
+function batchData(input: RunIngestionInput, key: string | null, retryOf: string | null): Prisma.IngestionBatchUncheckedCreateInput {
+  return {
+    organizationId: input.organizationId,
+    createdByUserId: input.userId,
+    fileName: sanitizeFileName(input.fileName),
+    idempotencyKey: key,
+    retryOfBatchId: retryOf,
+    schemaVersion: SCHEMA_VERSION,
+    parserVersion: PARSER_VERSION,
+    redactionVersion: REDACTION_VERSION,
+  };
+}
+
+/**
+ * Atomically moves the key from a failed batch to a new batch (compare-and-set on the old row), so
+ * two concurrent retries cannot both take it. The old batch keeps the key in
+ * `superseded_idempotency_key` for the audit trail. Returns null if another request won.
+ */
+async function takeOverKey(prisma: PrismaClient, input: RunIngestionInput, key: string, failedId: string): Promise<string | null> {
+  return prisma.$transaction(async (tx) => {
+    const released = await tx.ingestionBatch.updateMany({
+      where: { id: failedId, organizationId: input.organizationId, idempotencyKey: key, status: 'failed' },
+      data: { idempotencyKey: null, supersededIdempotencyKey: key },
+    });
+    if (released.count !== 1) return null;
+    const batch = await tx.ingestionBatch.create({ data: batchData(input, key, failedId), select: { id: true } });
+    return batch.id;
+  });
+}
+
+interface Failure {
+  code: string;
+  message: string;
+  /** What the client receives; null re-throws the original error (a 500). */
+  response: AppError | null;
+}
+
+function classify(error: unknown, batchId: string): Failure {
+  if (error instanceof IngestionFileError) {
+    return { code: error.code, message: error.message, response: new AppError(error.code, error.message, { batchId }) };
+  }
+  if (error instanceof AuthorizationRevokedError) {
+    const message =
+      'Your access was removed while the upload was running. Rows committed before that are kept; the rest of the file was not processed.';
+    return { code: 'authorization_revoked', message, response: new AppError('authorization_revoked', message, { batchId, partial: true }) };
+  }
+  if (error instanceof BatchNotActiveError || error instanceof UploadInterruptedError) {
+    return { code: INTERRUPTED_CODE, message: INTERRUPTED_MESSAGE, response: new AppError('ingestion_interrupted', INTERRUPTED_MESSAGE, { batchId, partial: true }) };
+  }
+  return { code: 'internal_error', message: 'Ingestion stopped because of an internal error. Retry with the same Idempotency-Key.', response: null };
+}
+
+async function ingest(
+  prisma: PrismaClient,
+  input: RunIngestionInput,
+  reader: UploadReader,
+  batchId: string,
+  retryOf: string | null,
+): Promise<RunIngestionResult> {
+  const { organizationId } = input;
   const target = { id: batchId, organizationId };
+  const leaseMs = input.leaseMs ?? DEFAULT_LEASE_MS;
+
   await transitionBatch(prisma, target, 'processing', { startedAt: new Date() });
+  await touchBatch(prisma, target);
+  const heartbeat = setInterval(() => {
+    touchBatch(prisma, target).catch(() => undefined);
+  }, Math.max(500, Math.floor(leaseMs / 3)));
+  heartbeat.unref();
+
   try {
     const summary = await ingestStream({
-      source: input.source,
+      source: reader.stream(async (headSha) => {
+        await prisma.ingestionBatch.updateMany({ where: target, data: { headSha256: headSha } });
+      }),
       fileName: input.fileName,
       limits: input.limits,
-      sink: createPrismaIngestionSink(prisma, { organizationId, batchId }),
+      sink: createPrismaIngestionSink(prisma, { organizationId, batchId, guard: input.guard, onRetry: input.onRetry }),
       chunkSize: input.chunkSize,
     });
-    await transitionBatch(prisma, target, summary.rejected > 0 ? 'completed_with_errors' : 'completed', {
+    const finished = await transitionBatch(prisma, target, summary.rejected > 0 ? 'completed_with_errors' : 'completed', {
       ...countsFrom(summary),
+      fileSha256: reader.fullSha ?? summary.fileSha256,
+      headSha256: reader.headSha,
       completedAt: new Date(),
     });
-    return { batchId, replayed: false };
+    if (!finished) throw new BatchNotActiveError();
+    return { batchId, replayed: false, retryOf };
   } catch (error) {
-    const fileError = error instanceof IngestionFileError ? error : null;
-    const progress = fileError?.progress as IngestionSummary | undefined;
+    const failure = classify(error, batchId);
+    const progress = progressOf(error);
+    // For a file error, read the rest so the stored hash identifies the file; a later upload of
+    // the same file then gets the same error instead of a fresh attempt. Oversized files are not read.
+    if (error instanceof IngestionFileError && error.code !== 'payload_too_large' && !reader.done) {
+      await reader.readAll().catch(() => undefined);
+    }
+    // Counters are not touched here: the sink wrote them with each committed chunk. If this write
+    // fails too (database down), the lease expires and the reconciler fails the batch instead.
     await transitionBatch(prisma, target, 'failed', {
-      ...(progress ? countsFrom(progress) : {}),
-      errorCode: fileError?.code ?? 'internal_error',
-      errorMessage: fileError?.message ?? 'Ingestion stopped because of an internal error.',
+      format: progress?.format ?? null,
+      byteSize: reader.bytes,
+      fileSha256: reader.fullSha,
+      headSha256: reader.headSha,
+      errorCode: failure.code,
+      errorMessage: failure.message,
       completedAt: new Date(),
-    });
-    if (fileError) throw new AppError(fileError.code, fileError.message, { batchId });
+    }).catch(() => false);
+    if (failure.response) throw failure.response;
     throw error;
+  } finally {
+    clearInterval(heartbeat);
   }
 }

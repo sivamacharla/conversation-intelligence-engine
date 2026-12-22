@@ -138,6 +138,13 @@ model IngestionBatch {
   byteSize         Int                  @default(0) @map("byte_size")
   fileSha256       String?              @map("file_sha256") @db.Char(64)
   idempotencyKey   String?              @map("idempotency_key") @db.VarChar(128)
+  /// The key this batch held before a retry took it over (see retryOf).
+  supersededIdempotencyKey String?      @map("superseded_idempotency_key") @db.VarChar(128)
+  /// SHA-256 of the first 64 KiB of the upload, recorded early so an interrupted upload can be compared on retry.
+  headSha256       String?              @map("head_sha256") @db.Char(64)
+  /// Renewed by the process ingesting the batch; a stale value means that process stopped.
+  heartbeatAt      DateTime?            @map("heartbeat_at") @db.Timestamptz(3)
+  retryOfBatchId   String?              @map("retry_of_batch_id") @db.Uuid
   totalRows        Int                  @default(0) @map("total_rows")
   acceptedCount    Int                  @default(0) @map("accepted_count")
   duplicateCount   Int                  @default(0) @map("duplicate_count")
@@ -159,10 +166,14 @@ model IngestionBatch {
   rejections    IngestionRejection[]
   conversations Conversation[]
   runs          AgentRun[]
+  retryOf       IngestionBatch?      @relation("BatchRetry", fields: [retryOfBatchId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  retriedBy     IngestionBatch?      @relation("BatchRetry")
 
   @@unique([id, organizationId])
   @@unique([organizationId, idempotencyKey])
+  @@unique([retryOfBatchId, organizationId])
   @@index([organizationId, createdAt, status])
+  @@index([status, heartbeatAt])
   @@map("ingestion_batches")
 }
 
@@ -234,6 +245,9 @@ model TranscriptSegment {
   charEnd        Int         @map("char_end")
   startMs        Int?        @map("start_ms")
   endMs          Int?        @map("end_ms")
+  /// Masks the redactor generated in `text`: [{ type, start, end }]. NULL for rows ingested before
+  /// spans were recorded (redact-v1); placeholder-shaped text outside a span is literal input.
+  redactions     Json?
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

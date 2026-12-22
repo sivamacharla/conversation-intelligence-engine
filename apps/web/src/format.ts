@@ -16,6 +16,29 @@ export function splitRedactions(text: string): TextPart[] {
   return parts;
 }
 
+export interface MaskSpan {
+  type: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Splits text using the mask positions the server recorded. Placeholder-shaped text outside a span
+ * (for example "[SSN]" typed by a customer) stays plain text.
+ */
+export function splitBySpans(text: string, spans: readonly MaskSpan[]): TextPart[] {
+  const parts: TextPart[] = [];
+  let last = 0;
+  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+    if (span.start < last || span.end > text.length || span.end <= span.start) continue;
+    if (span.start > last) parts.push({ kind: 'text', value: text.slice(last, span.start) });
+    parts.push({ kind: 'redacted', value: text.slice(span.start, span.end), type: span.type });
+    last = span.end;
+  }
+  if (last < text.length) parts.push({ kind: 'text', value: text.slice(last) });
+  return parts;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB'];

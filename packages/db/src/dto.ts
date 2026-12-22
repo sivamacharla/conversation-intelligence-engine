@@ -36,6 +36,7 @@ export function toBatchDto(b: BatchWithCreator): IngestionBatchDto {
     },
     redactions: countsRecord(b.redactionCounts),
     error: b.errorCode ? { code: b.errorCode, message: b.errorMessage ?? '' } : null,
+    retryOf: b.retryOfBatchId,
     versions: { schema: b.schemaVersion, parser: b.parserVersion, redaction: b.redactionVersion },
     createdBy: b.createdBy ? { id: b.createdBy.id, email: b.createdBy.email } : null,
     createdAt: b.createdAt.toISOString(),
@@ -105,6 +106,21 @@ export function toConversationSummary(c: ConversationSummaryRow): ConversationSu
   };
 }
 
+/** Stored mask spans, checked against the segment text; null when not recorded or not well formed. */
+export function spansOf(value: Prisma.JsonValue, text: string): SegmentDto['redactions'] {
+  if (!Array.isArray(value)) return null;
+  const spans: NonNullable<SegmentDto['redactions']> = [];
+  for (const item of value) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return null;
+    const { type, start, end } = item as Record<string, unknown>;
+    if (typeof type !== 'string' || !Number.isInteger(start) || !Number.isInteger(end)) return null;
+    const [s, e] = [start as number, end as number];
+    if (s < 0 || e <= s || e > text.length || text.slice(s, e) !== `[${type}]`) return null;
+    spans.push({ type, start: s, end: e });
+  }
+  return spans;
+}
+
 export function toSegmentDto(s: TranscriptSegment): SegmentDto {
   return {
     id: s.id,
@@ -115,6 +131,7 @@ export function toSegmentDto(s: TranscriptSegment): SegmentDto {
     charStart: s.charStart,
     charEnd: s.charEnd,
     startMs: s.startMs,
+    redactions: s.redactions === null ? null : spansOf(s.redactions, s.text),
   };
 }
 

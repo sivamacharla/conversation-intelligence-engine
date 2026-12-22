@@ -3,9 +3,9 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
-import type { PrismaClient } from '@cie/db';
+import { startReconciler, type PrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
-import { createLogger, isSafeRequestId, newRequestId, type Logger } from '@cie/observability';
+import { createLogger, isSafeRequestId, newRequestId, toSafeErrorLog, type Logger } from '@cie/observability';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { authPlugin, CLIENT_HEADER } from './auth';
 import type { AppConfig } from './config';
@@ -61,7 +61,7 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
     credentials: true,
     methods: ['GET', 'POST', 'OPTIONS'],
     allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-request-id', CLIENT_HEADER],
-    exposedHeaders: ['x-request-id'],
+    exposedHeaders: ['x-request-id', 'retry-after'],
     maxAge: 600,
   });
   await app.register(rateLimit, {
@@ -96,6 +96,23 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
   await app.register(authRoutes, { prisma, config });
   await app.register(ingestionRoutes, { prisma, config });
   await app.register(conversationRoutes, { prisma });
+
+  // Durable recovery (D2): batches whose ingesting process stopped are failed once their lease runs
+  // out, at startup and then periodically, so none stays "processing" forever.
+  let reconciler: { stop: () => void } | null = null;
+  app.addHook('onReady', (done) => {
+    reconciler = startReconciler(prisma, {
+      leaseMs: config.ingestLeaseMs,
+      intervalMs: Math.max(1_000, Math.floor(config.ingestLeaseMs / 2)),
+      onReconciled: (ids) => app.log.warn({ count: ids.length }, 'failed interrupted ingestion batches'),
+      onError: (error) => app.log.warn({ err: toSafeErrorLog(error) }, 'batch reconciler failed'),
+    });
+    done();
+  });
+  app.addHook('onClose', (_instance, done) => {
+    reconciler?.stop();
+    done();
+  });
 
   return app;
 }

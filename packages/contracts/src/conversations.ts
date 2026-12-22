@@ -44,6 +44,11 @@ export const SegmentDto = z.object({
   charStart: z.number().int(),
   charEnd: z.number().int(),
   startMs: z.number().int().nullable(),
+  /**
+   * Masks the redactor generated, as offsets into `text`. Placeholder-shaped text outside these is
+   * literal input. Null for segments ingested before spans were recorded.
+   */
+  redactions: z.array(z.object({ type: z.string(), start: z.number().int(), end: z.number().int() })).nullable(),
 });
 export type SegmentDto = z.infer<typeof SegmentDto>;
 

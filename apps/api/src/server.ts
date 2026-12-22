@@ -7,7 +7,9 @@ import { loadConfig } from './config';
 async function main() {
   const config = loadConfig();
   const logger = createLogger({ name: 'cie-api', level: config.logLevel, scrub: scrubPii });
-  const prisma = createPrismaClient(config.databaseUrl, (level, message, target) => logger[level]({ target }, message));
+  const prisma = createPrismaClient(config.databaseUrl, (level, message, target, sqlState) =>
+    logger[level]({ target, ...(sqlState ? { sqlState } : {}) }, message),
+  );
 
   const app = await buildApp({ config, prisma, logger });
   let closing = false;

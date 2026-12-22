@@ -24,6 +24,9 @@ function UploadPanel() {
   const keyRef = useRef<{ file: File; key: string } | null>(null);
 
   const start = (file: File) => {
+    // One upload at a time (D10): a second drop while one runs would orphan the first request and
+    // leave Cancel pointing at the wrong one.
+    if (handleRef.current) return;
     const max = limits.data?.maxUploadBytes;
     if (max && file.size > max) {
       setState({ phase: 'error', file, error: new ApiError(413, 'payload_too_large', `This file is ${formatBytes(file.size)}; the limit is ${formatBytes(max)}.`, null) });
@@ -52,6 +55,7 @@ function UploadPanel() {
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
+    if (state.phase === 'uploading') return;
     const file = e.dataTransfer.files[0];
     if (file) start(file);
   };
@@ -64,9 +68,10 @@ function UploadPanel() {
       <h2 id="upload-title">Upload transcripts</h2>
       <div
         className={`dropzone${dragging ? ' dragging' : ''}`}
+        aria-disabled={busy}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!busy) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
@@ -116,7 +121,9 @@ function UploadPanel() {
           <strong>{state.error.message}</strong>
           {state.error.requestId ? <span className="muted small">Request ID: <code>{state.error.requestId}</code></span> : null}
           {typeof (state.error.details as { batchId?: unknown } | undefined)?.batchId === 'string' ? (
-            <Link to={`/batches/${(state.error.details as { batchId: string }).batchId}`}>View the failed batch</Link>
+            <Link to={`/batches/${(state.error.details as { batchId: string }).batchId}`}>
+              {state.error.code === 'idempotency_request_in_progress' ? 'View the upload in progress' : 'View the batch'}
+            </Link>
           ) : null}
           {state.error.status === 0 || state.error.status >= 500 ? (
             <button type="button" className="button secondary" onClick={() => start(state.file)}>
@@ -138,6 +145,7 @@ function UploadResult({ result }: { result: UploadResultDto }) {
       <div className="row">
         <StatusBadge status={batch.status} />
         {replayed ? <span className="badge">Replayed: this file was already uploaded with the same key</span> : null}
+        {batch.retryOf ? <span className="badge">Resumed an interrupted upload</span> : null}
         <Link to={`/batches/${batch.id}`}>Batch details</Link>
         <Link to={`/conversations?batchId=${batch.id}`}>View conversations</Link>
       </div>

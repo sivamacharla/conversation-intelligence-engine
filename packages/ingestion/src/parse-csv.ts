@@ -3,6 +3,7 @@ import { CsvError, parse, type Info } from 'csv-parse';
 import { IngestionFileError } from './errors';
 import type { IngestionLimits } from './limits';
 import type { ParsedRow, RowRejection } from './types';
+import { INVALID_UTF8_MARK, markInvalidUtf8 } from './utf8';
 
 const REQUIRED = ['external_id', 'started_at', 'transcript'] as const;
 const HEADER_ALIASES: Readonly<Record<string, string>> = {
@@ -22,6 +23,8 @@ const HEADER_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Columns the pipeline reads. Two header cells mapping to one of these fail the file (D16). */
+const KNOWN_COLUMNS = new Set<string>([...REQUIRED, 'timezone', 'product', 'region', 'team', 'channel', 'segments']);
 
 class HeaderError extends Error {}
 
@@ -32,8 +35,7 @@ export function normalizeHeader(header: unknown[]): string[] {
     if (UNSAFE_KEYS.has(key)) return `ignored_column_${i + 1}`;
     return Object.hasOwn(HEADER_ALIASES, key) ? HEADER_ALIASES[key]! : key;
   });
-  const known = new Set<string>(REQUIRED);
-  const duplicates = columns.filter((c, i) => c && columns.indexOf(c) !== i && known.has(c));
+  const duplicates = columns.filter((c, i) => c && columns.indexOf(c) !== i && KNOWN_COLUMNS.has(c));
   if (duplicates.length) {
     throw new HeaderError(`CSV header maps more than one column to: ${[...new Set(duplicates)].join(', ')}`);
   }
@@ -85,13 +87,21 @@ export async function* parseCsv(source: AsyncIterable<Buffer>, limits: Ingestion
     info: true,
   });
   parser.on('skip', (error: CsvError) => skipped.push(rejectionFor(error, limits)));
-  const input = Readable.from(source);
+  const input = Readable.from(markInvalidUtf8(source));
   input.on('error', (error) => parser.destroy(error));
   input.pipe(parser);
 
   try {
     for await (const item of parser as AsyncIterable<{ record: Record<string, string>; info: Info }>) {
       while (skipped.length) yield { kind: 'rejection', rejection: skipped.shift()! };
+      if (Object.values(item.record).some((v) => typeof v === 'string' && v.includes(INVALID_UTF8_MARK))) {
+        // Same treatment as a JSONL line with invalid bytes: the row is rejected, nothing is guessed.
+        yield {
+          kind: 'rejection',
+          rejection: { rowNumber: item.info.lines, externalId: null, code: 'malformed_csv_row', field: null, message: 'row is not valid UTF-8' },
+        };
+        continue;
+      }
       yield { kind: 'record', raw: { rowNumber: item.info.lines, fields: item.record } };
     }
   } catch (error) {

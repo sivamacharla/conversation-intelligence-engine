@@ -4,7 +4,7 @@ export { ACCEPTED_EXTENSIONS, DEFAULT_LIMITS, PARSER_VERSION, type IngestionLimi
 export { splitLines } from './lines';
 export { normalizeHeader, parseCsv } from './parse-csv';
 export { parseJsonl } from './parse-jsonl';
-export { ingestStream, type IngestionSummary, type IngestOptions } from './pipeline';
+export { ingestStream, progressOf, type IngestionSummary, type IngestOptions } from './pipeline';
 export { normalizeRecord, type RecordResult } from './record';
 export {
   luhnValid,
@@ -22,6 +22,7 @@ export { collapseWhitespace, normalizeText } from './text';
 export { normalizeTimestamp, type TimestampResult } from './timestamps';
 export { parseTranscriptText, type RawTurn } from './transcript';
 export type {
+  CommittedCounts,
   IngestionSink,
   NormalizedConversation,
   ParsedRow,

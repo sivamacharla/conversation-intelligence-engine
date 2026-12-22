@@ -15,6 +15,8 @@ export function normalizeText(input: string): string {
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
       .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+      // Unicode noncharacters (not for interchange; the redactor uses U+FDD0-U+FDEF internally).
+      .replace(/[\uFDD0-\uFDEF\uFFFE\uFFFF]/g, '')
       .replace(/\t/g, ' ')
       .replace(/[ \u00A0]+$/gm, '')
       .trim()

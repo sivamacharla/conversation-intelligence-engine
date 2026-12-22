@@ -1,9 +1,31 @@
 # Status
 
-Last updated: 2026-12-20. Milestone 1 (foundation) is implemented and verified locally. Milestones
-2–4 have not started. Everything below was run on a Windows 11 machine with Node 24.18.0, pnpm 10.34.10
-(through Corepack), Docker 29.10.1 and PostgreSQL 17 (`pgvector/pgvector:0.8.1-pg17`).
-Nothing has been pushed or run on GitHub Actions yet.
+Last updated: 2026-12-21. Milestone 1 (foundation) is implemented, audited and remediated; the
+remediation is local and not yet committed. Milestones 2–4 have not started. Everything below was run
+on a Windows 11 machine with Node 24.18.0, pnpm 10.34.10 (through Corepack), Docker 29.10.1 and
+PostgreSQL 17 (`pgvector/pgvector:0.8.1-pg17`). Commit `6d215d5` was pushed on 2026-12-20 and its CI
+run passed on GitHub (125 unit + 57 integration tests).
+
+## Milestone 1 remediation (2026-12-21)
+
+An adversarial audit ([docs/audit/milestone-1-edge-audit.md](audit/milestone-1-edge-audit.md)) found
+17 defects (D1-D17) and 6 policy questions. All were fixed or decided; details, test changes and
+measurements are in [docs/audit/milestone-1-remediation.md](audit/milestone-1-remediation.md).
+
+| Command | Result (2026-12-21) |
+| --- | --- |
+| `pnpm lint` / `pnpm typecheck` / `pnpm build` | exit 0 |
+| `pnpm -r --no-bail test` | 253 tests: 248 passed, 5 failed (documented limitations L1/L2, kept red by design) |
+| `pnpm test:integration` | 96 tests: 94 passed, 2 failed (L2) |
+| `pnpm test:e2e` | 9 passed (new: Playwright in the installed Edge) |
+| `CIE_DB_RESTART_TEST=1 pnpm test:load` | 4 passed (overlap load, cancel, throughput, real PostgreSQL restart) |
+| `pnpm audit:deps` | exit 1: the same 2 Prisma CLI advisories |
+| The 182 original tests on their own | 125 + 57 passed |
+
+To run the new code against an existing local database, apply the two new migrations first with
+`pnpm db:migrate` (`prisma migrate deploy`; additive columns only).
+
+The sections below are the 2026-12-20 record for commit `6d215d5`.
 
 ## Finished (milestone 1)
 
@@ -16,7 +38,7 @@ Nothing has been pushed or run on GitHub Actions yet.
 | API | Fastify: demo sessions (cookie + bearer), CSRF header, roles, tenant scoping, ingestion and conversation endpoints, uniform errors, request IDs, rate limits, CORS, helmet, privacy-safe request logs |
 | Web | Demo sign-in, upload with progress/cancel/retry (idempotent), batch list and detail with rejections, conversation explorer (filters, facets, search, keyset paging), conversation detail with provenance and highlighted masks |
 | Synthetic data | Seeded generator (100/1,000/10,000 rows) with labels and manifest; `smoke-100` committed and checked byte for byte |
-| CI | `.github/workflows/ci.yml` written. **Not yet run**, because nothing has been pushed |
+| CI | `.github/workflows/ci.yml`. Ran on GitHub for `6d215d5` and passed |
 
 ## Verification (commands actually run, 2026-12-20)
 
@@ -99,7 +121,7 @@ Nothing has been pushed or run on GitHub Actions yet.
 
 - The browser console logs one expected 401 from the session check while signed out.
 - **No Playwright E2E yet** (milestone 4). The UI was verified by hand, as described above.
-- **CI has not run.** The workflow is unverified until the repository is pushed.
+- **CI** ran on GitHub for `6d215d5` and passed. It does not run the new browser or load suites yet.
 - Prisma CLI advisories, in-memory rate limits, demo-only auth, no session cleanup, synchronous
   ingestion: see [SECURITY.md](SECURITY.md#known-gaps).
 - **Test databases.** Prisma 6 blocks `prisma migrate reset` when an AI agent runs it and asks for

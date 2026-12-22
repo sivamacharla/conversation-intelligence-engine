@@ -1,5 +1,6 @@
 import { AppError, ERROR_CODES, type ApiErrorBody, type ErrorCode } from '@cie/contracts';
 import { InvalidCursorError } from '@cie/db';
+import { toSafeErrorLog } from '@cie/observability';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 
@@ -14,7 +15,11 @@ function send(reply: FastifyReply, request: FastifyRequest, code: ErrorCode, mes
 /** Maps every error to `{ error: { code, message, requestId, details? } }`. Internal details never leak. */
 export function registerErrorHandling(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError | AppError | ZodError | Error, request, reply) => {
-    if (error instanceof AppError) return send(reply, request, error.code, error.message, error.details);
+    if (error instanceof AppError) {
+      const retryAfter = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+      if (typeof retryAfter === 'number') reply.header('retry-after', String(retryAfter));
+      return send(reply, request, error.code, error.message, error.details);
+    }
     if (error instanceof ZodError) {
       // Zod messages describe the rule, not the input value.
       const issues = error.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
@@ -36,7 +41,8 @@ export function registerErrorHandling(app: FastifyInstance): void {
       case status >= 400 && status < 500:
         return send(reply, request, 'validation_failed', 'The request could not be processed.');
       default:
-        request.log.error({ err: error }, 'unhandled error');
+        // Never log the error object itself: ORM and driver messages quote statement arguments.
+        request.log.error({ err: toSafeErrorLog(error) }, 'unhandled error');
         return send(reply, request, 'internal_error', 'Something went wrong. Quote the request ID if you report it.');
     }
   });
