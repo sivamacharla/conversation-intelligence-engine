@@ -7,8 +7,10 @@ would give. Every name, number and company in them is fictional.
 | --- | --- | --- |
 | `gold-v1.jsonl` | 33 | Development. Kept unchanged so results stay comparable |
 | `gold-v2.jsonl` | 73 | Development: gold-v1 plus 40 new cases |
-| `heldout-v1.jsonl` | 42 | Held out. Never used to change rules or prompts |
-| `review-v1.jsonl` | 48 | For people to label. Longer, more ordinary calls; every label names the turns that support it. Never used to change rules or prompts |
+| `heldout-v1.jsonl` | 42 | Development. Held out until 2026-12-23, then used to study errors |
+| `review-v1.jsonl` | 48 | Development since the same day. Longer, more ordinary calls; every label names the turns that support it |
+| `final-v1.jsonl` | 70 | **Final.** 14 kinds of difficulty, 5 each. Written after rules and prompts were frozen, scored once. For people to label |
+| `actions-v1.jsonl` | 24 | Findings with the kinds of follow-up and the teams that make sense; two rest on injected text |
 | `claims-v1.jsonl` | 54 | Statements about query results: 48 unsupported, 6 true but in other words. Tests the chat answer checker |
 
 Categories: conflicting claims, sarcasm, negation, multiple products, unresolved complaints,
@@ -19,15 +21,22 @@ outside the usual ones).
 
 A label of `null` means the conversation does not say; the correct output is to abstain.
 
-## Using the held-out set
+## Using the final set
 
 It answers one question: do changes made while looking at the development sets help on cases nobody
 tuned for? Looking at its individual cases to fix a rule or prompt ends that. So:
 
 - Change rules and prompts with the development sets only.
-- Freeze them, then score the held-out set. So far it has been scored with the frozen milestone 4
-  rules and, for comparison, with the rules from before.
-- When it has been used to make decisions, retire it into the development set and write a new one.
+- Freeze them, then score the final set once.
+- When it has been used to make decisions, it is a development set, and a new final set is needed. That is what
+  happened to `heldout-v1` and `review-v1`.
+
+`gates.json` holds the last accepted result of the mock on each set. CI fails when a change makes one worse. The
+numbers are floors, not praise.
+
+**The sets do not agree on politeness.** `gold-v2` and `heldout-v1` label an "Okay." as neutral, `review-v1` as
+not stated, so no system can do well on both. `final-v1` follows the [annotation guide](../../docs/evaluation/ANNOTATION_GUIDE.md):
+neutral. The older labels were left as they are.
 
 **Its limits:** the same AI assistant wrote all sets and the mock's rules, so none of them is
 independent of its author. Only labels and conversations from other people would fix that.
@@ -40,27 +49,9 @@ on these sets as human-validated until the review below is done.
 
 ### Two people, blind
 
-`review-v1` was made for this. The sheets contain the conversations in a shuffled order and nothing else: no drafted
-labels, no categories, no reasons.
-
-```
-pnpm eval:review sheet                                   # one CSV per reviewer, in eval-results/review
-pnpm eval:review compare --a anna.csv --b ben.csv        # agreement (with Cohen's kappa) and what to settle
-pnpm eval:review apply --final final.csv --reviewers "Anna Example, Ben Example"
-```
-
-1. Each reviewer fills in a sheet alone: `topic`, `sentiment`, `resolution`, `urgency`, `product`. Write `none`
-   when the conversation does not say. An empty cell is refused, because it could mean either.
-2. `compare` shows how often they agree beyond chance, and how often each agrees with the draft. Below a kappa
-   of about 0.6 on a field, its definition is unclear: talk about the definition, not only the cases.
-3. They settle the differences and save one final sheet. `apply` writes the labels and marks the set as
-   reviewed by the two people named. It refuses fewer than two names, and names of AI tools.
-
-**Definitions.** *Topic*: why the customer got in touch, not everything that was mentioned. *Sentiment*: a feeling
-the customer puts into words; politeness is not one, sarcasm means its opposite. *Resolution*: how things stand
-when the call ends. A promise is not a resolution; if customer and agent disagree, the later first-hand
-account counts. *Urgency*: only what the customer says about time. *Product*: named or clear from the
-description; a login or a bill alone names none.
+The procedure, the definitions and how to settle differences are in the
+[annotation guide](../../docs/evaluation/ANNOTATION_GUIDE.md). The sheets contain the conversations in a shuffled
+order and nothing else: no drafted labels, no categories, no reasons.
 
 ### Reviewing the older sets
 

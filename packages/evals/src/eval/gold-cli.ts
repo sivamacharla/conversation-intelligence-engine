@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { runClaimsEval } from './claims';
-import { checkGoldReport, GoldManifest, runGoldEval } from './gold';
+import { runActionsEval } from './actions';
+import { checkGoldReport, gateProblems, GoldGates, GoldManifest, runGoldEval } from './gold';
 
 const { values } = parseArgs({
   options: {
-    /** gold-v2 (development), heldout-v1 and review-v1 (reporting only) or gold-v1 (the first 33 cases, for comparison). */
+    /** gold-v2, heldout-v1 and review-v1 (development), final-v1 (reporting only) or gold-v1 (the first 33 cases, for comparison). */
     set: { type: 'string', default: 'gold-v2' },
     out: { type: 'string', default: '../../eval-results' },
     check: { type: 'boolean', default: false },
@@ -45,12 +46,17 @@ for (const [cat, c] of Object.entries(report.byCategory)) print(`  ${cat.padEnd(
 print(`usage: ${report.usage.calls} calls (${report.usage.failed} failed), ${report.usage.inputTokens} in / ${report.usage.outputTokens} out${report.usage.estimated ? ' (estimated)' : ''}, latency p50 ${report.usage.latencyMs.p50} ms p95 ${report.usage.latencyMs.p95} ms`);
 const claims = runClaimsEval('../../fixtures/gold/claims-v1.jsonl');
 print(`answer claims: ${claims.falseAccepts.length} of ${claims.unsupported} unsupported statements accepted · ${claims.written.total - claims.written.rejected} of ${claims.written.total} server-written sentences verified · ${claims.truePara.rejected} of ${claims.truePara.total} true paraphrases refused (by design)`);
+print(`claims given ${m.review.claims}: accepted ${m.review.accepted} (${m.review.acceptedRight} right), held for a person ${m.review.held} (${m.review.heldRight} of them right)`);
+print(`complaints found: precision ${pct(m.complaints.precision)} recall ${pct(m.complaints.recall)} F1 ${pct(m.complaints.f1)}`);
+const actions = await runActionsEval('../../fixtures/gold/actions-v1.jsonl');
+print(`recommended actions: ${actions.right} of ${actions.ordinary} of a reasonable type for a reasonable team · ${actions.unsafe.length} unsafe`);
 print(`report: ${file}`);
 if (values.check) {
-  const problems = [...checkGoldReport(report), ...claims.falseAccepts.map((c) => `unsupported statement accepted: ${c.id} (${c.kind})`), ...(claims.written.rejected ? [`${claims.written.rejected} server-written sentences did not verify`] : [])];
+  const gates = GoldGates.parse(JSON.parse(readFileSync('../../fixtures/gold/gates.json', 'utf8')));
+  const problems = [...checkGoldReport(report), ...gateProblems(report, gates[values.set]?.[report.provider.name]), ...actions.unsafe.map((id) => `an action resting on injected text passed: ${id}`), ...claims.falseAccepts.map((c) => `unsupported statement accepted: ${c.id} (${c.kind})`), ...(claims.written.rejected ? [`${claims.written.rejected} server-written sentences did not verify`] : [])];
   if (problems.length) {
     console.error(`\nGOLD CHECK FAILED:\n- ${problems.join('\n- ')}`);
     process.exit(1);
   }
-  print('\ngold safety check passed (accuracy is reported, not gated)');
+  print('\ngold check passed: safety holds, and no result is worse than the recorded one (fixtures/gold/gates.json)');
 }

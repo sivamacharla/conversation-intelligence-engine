@@ -107,12 +107,41 @@ export function agreement(a: ReadonlyMap<string, Labels>, b: ReadonlyMap<string,
 
 export const draftLabels = (cases: readonly GoldCase[]): Map<string, Labels> => new Map(cases.map((c) => [c.id, { ...c.gold }]));
 
-/** Cases where the two reviewers, or a reviewer and the draft, differ: what they have to settle together. */
+/** Cases where the two reviewers, or a reviewer and the draft, differ. */
 export function disagreements(cases: readonly GoldCase[], a: ReadonlyMap<string, Labels>, b: ReadonlyMap<string, Labels>): Array<{ id: string; field: ReviewField; a: string; b: string; draft: string }> {
   return cases.flatMap((c) => REVIEW_FIELDS.flatMap((field) => {
     const [x, y, draft] = [a.get(c.id)![field] ?? 'none', b.get(c.id)![field] ?? 'none', c.gold[field] ?? 'none'];
     return x === y && y === draft ? [] : [{ id: c.id, field, a: x, b: y, draft }];
   }));
+}
+
+/**
+ * The sheet for settling: only where the two people differ, with the conversation and without the
+ * draft, so that it cannot tip the scale. Where they agree their answer stands, whatever the draft says.
+ */
+export function settlingSheet(cases: readonly GoldCase[], a: ReadonlyMap<string, Labels>, b: ReadonlyMap<string, Labels>): string {
+  const text = new Map(cases.map((c) => [c.id, c.transcript]));
+  const open = disagreements(cases, a, b).filter((d) => d.a !== d.b);
+  return toCsv([['id', 'field', 'conversation', 'first', 'second', 'decision', 'reason'], ...open.map((d) => [d.id, d.field, text.get(d.id)!, d.a, d.b, '', ''])]);
+}
+
+/** The final labels: what both said, and the decision where they differed. Every difference needs one. */
+export function settle(cases: readonly GoldCase[], a: ReadonlyMap<string, Labels>, b: ReadonlyMap<string, Labels>, csv: string): Map<string, Labels> {
+  const [header, ...rows] = fromCsv(csv);
+  const at = (name: string) => (header ?? []).findIndex((h) => h.trim().toLowerCase() === name);
+  const [id, field, decision] = [at('id'), at('field'), at('decision')];
+  if (id < 0 || field < 0 || decision < 0) throw new Error('the sheet needs the columns id, field and decision');
+  const decided = new Map(rows.map((r) => [`${r[id]!.trim()} ${r[field]!.trim()}`, (r[decision] ?? '').trim()]));
+  const out = new Map([...a].map(([k, l]) => [k, { ...l }]));
+  const problems: string[] = [];
+  for (const d of disagreements(cases, a, b).filter((x) => x.a !== x.b)) {
+    const given = decided.get(`${d.id} ${d.field}`) ?? '';
+    const value = ALLOWED[d.field].find((v) => v.toLowerCase() === given.toLowerCase());
+    if (!value && given.toLowerCase() !== 'none') problems.push(`${d.id}: ${d.field} ${given ? `"${given}" is not allowed` : 'has no decision'}`);
+    out.get(d.id)![d.field] = value ?? null;
+  }
+  if (problems.length) throw new Error(`not everything is settled:\n- ${problems.slice(0, 20).join('\n- ')}`);
+  return out;
 }
 
 /**

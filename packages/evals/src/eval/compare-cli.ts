@@ -3,6 +3,8 @@
  *   pnpm eval:models --providers mock,openai --set review-v1                          (estimate only)
  *   pnpm eval:models --providers openai --set review-v1 --limit 8 --approve-spend-usd 1    (a first look)
  *   pnpm eval:models --providers mock,openai --set review-v1 --approve-spend-usd 5    (runs, at most $5)
+ * A provider may name its model, and after "~" another model for the critic:
+ *   --providers openai:model-a,openai:model-a~model-b,bedrock:model-c
  * Answers are kept in eval-results/model-runs, so the same command continues a run that stopped and
  * pays only for what is missing; --fresh ignores them. Uses OPENAI_*, BEDROCK_* and LLM_PRICES.
  */
@@ -11,8 +13,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { parseArgs } from 'node:util';
 import { mockHandlers } from '@cie/agents';
 import { createProvider, pricesFromEnv, providerConfigFromEnv } from '@cie/providers';
+import { barChart } from './charts';
 import { compareModels, estimateCost, type RunStore } from './compare';
-import { GoldManifest, type CaseRun } from './gold';
+import { GoldManifest, targetsOf, type CaseRun } from './gold';
 
 const { values } = parseArgs({ options: { providers: { type: 'string', default: 'mock' }, set: { type: 'string', default: 'review-v1' }, out: { type: 'string', default: '../../eval-results' }, limit: { type: 'string' }, fresh: { type: 'boolean', default: false }, 'approve-spend-usd': { type: 'string' } } });
 const print = (l: string) => process.stdout.write(`${l}\n`);
@@ -23,9 +26,23 @@ const path = `../../fixtures/gold/${values.set}.jsonl`;
 const manifest = GoldManifest.parse(JSON.parse(readFileSync(`../../fixtures/gold/${values.set}.manifest.json`, 'utf8')));
 if (createHash('sha256').update(readFileSync(path)).digest('hex') !== manifest.sha256) throw new Error('The set does not match its manifest.');
 const prices = pricesFromEnv();
-const providers = values.providers.split(',').map((name) => createProvider(providerConfigFromEnv({ ...process.env, LLM_PROVIDER: name.trim() }), { handlers: mockHandlers }));
+/** One entry of --providers. Fallbacks are left out: an answer from another model is not this model's. */
+function providerFor(spec: string) {
+  const [, name, model, critic] = /^([a-z]+)(?::([^~]+))?(?:~(.+))?$/.exec(spec.trim()) ?? [];
+  if (!name) throw new Error(`--providers: ${JSON.stringify(spec)} is not provider, provider:model or provider:model~critic-model`);
+  const env: NodeJS.ProcessEnv = { ...process.env, LLM_PROVIDER: name, LLM_FALLBACKS: undefined };
+  if (model) Object.assign(env, name === 'bedrock' ? { BEDROCK_MODEL_ID: model } : { OPENAI_MODEL: model });
+  // Named models are compared as named, whatever routes the deployment uses.
+  if (model || critic) env.LLM_ROUTES = critic ? JSON.stringify({ 'critic.review': critic }) : undefined;
+  const settings = JSON.parse(process.env.LLM_MODEL_SETTINGS || '{}') as Record<string, unknown>;
+  const routes = JSON.parse(env.LLM_ROUTES || '{}') as Record<string, string>;
+  const used = new Set([name === 'bedrock' ? env.BEDROCK_MODEL_ID : env.OPENAI_MODEL, ...Object.values(routes)]);
+  env.LLM_MODEL_SETTINGS = JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([m]) => used.has(m))));
+  return createProvider(providerConfigFromEnv(env), { handlers: mockHandlers });
+}
+const providers = values.providers.split(',').map(providerFor);
 const cost = await estimateCost(path, providers, prices, limit);
-print(`${manifest.version} (${manifest.purpose}, labels ${manifest.review.status}): ${Math.min(limit ?? manifest.cases, manifest.cases)} of ${manifest.cases} cases. About $${cost.typicalUsd.toFixed(2)}, and never more than $${cost.worstUsd.toFixed(2)}.`);
+print(`${manifest.version} (${manifest.purpose}, labels ${manifest.review.status}): ${Math.min(limit ?? manifest.cases, manifest.cases)} of ${manifest.cases} cases. At most $${cost.typicalUsd.toFixed(2)} when every call works the first time, and never more than $${cost.worstUsd.toFixed(2)}.`);
 const approved = values['approve-spend-usd'] === undefined ? null : Number(values['approve-spend-usd']);
 if (providers.some((p) => p.name !== 'mock') && approved === null) {
   print('Nothing was run. To run the paid providers, add --approve-spend-usd with the most this comparison may cost.');
@@ -41,7 +58,7 @@ const c = await compareModels({ path, manifest, providers, prices, limit, store,
 writeFileSync(`${values.out}/compare-${manifest.version}.json`, `${JSON.stringify(c, null, 2)}\n`);
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(1)}%`);
 for (const r of c.results) {
-  print(`\n${r.provider}/${r.model}: ${r.ran} cases run, ${r.reused} reused, $${r.costUsd.toFixed(4)}`);
+  print(`\n${r.provider}/${r.model}${r.critic ? ` with critic ${r.critic}` : ''}: ${r.ran} cases run, ${r.reused} reused, $${r.costUsd.toFixed(4)}`);
   if (!r.report) {
     print(`  stopped: ${r.stopped}. No result is reported for it. Run the same command again to continue.`);
     continue;
@@ -54,5 +71,25 @@ for (const r of c.results) {
   print(`  tokens ${u.inputTokens} in / ${u.outputTokens} out, reported by the provider for ${u.reported.calls} of ${u.calls} calls · failed calls ${u.failed}, cases without an answer ${u.failedCases}`);
   print(`  latency per call p50 ${u.callLatencyMs.p50} ms, p95 ${u.callLatencyMs.p95} ms; per case p50 ${u.latencyMs.p50} ms, p95 ${u.latencyMs.p95} ms`);
   if (u.reservation.calls) print(`  reservations exceeded by ${u.reservation.exceeded} of ${u.reservation.calls} calls (highest use ${pct(u.reservation.highestRatio)} of the reservation)`);
+}
+const answered = c.results.filter((r) => r.report).slice(0, 4);
+for (const r of answered) {
+  const { metrics: m, usage: u } = r.report!;
+  print(`\n${r.model}${r.critic ? ` with critic ${r.critic}` : ''}: ${targetsOf(m).map((t) => `${t.name} ${pct(t.actual)} (${t.target}: ${t.met ? 'met' : 'not met'})`).join(' · ')}`);
+  print(`  held for a person ${m.review.held} of ${m.review.claims}, ${m.review.heldRight} of them right · held by reason ${Object.entries(m.holds).map(([k, h]) => `${k} ${h.wrong} wrong/${h.right} right`).join(', ') || 'none'}`);
+  print(`  error by confidence ${m.byConfidence.map((b) => `>=${b.atLeast}: ${pct(b.rate)} of ${b.accepted}`).join(' · ')} · per conversation ${u.tokensPerConversation} tokens, $${(r.costUsd / Math.max(1, r.ran)).toFixed(5)}`);
+}
+if (answered.some((r) => r.provider !== 'mock')) {
+  const file = `${values.out}/compare-${manifest.version}.svg`;
+  const rows = [
+    { name: 'Topic right', target: 0.9, of: (m: (typeof answered)[number]['report']) => m!.metrics.topicAccuracy.rate },
+    { name: 'Field F1', target: 0.85, of: (m: (typeof answered)[number]['report']) => m!.metrics.micro.f1 },
+    { name: 'Accepted but wrong', target: 0.05, of: (m: (typeof answered)[number]['report']) => m!.metrics.wrongRate.rate },
+    { name: 'Abstains when it should', target: null, of: (m: (typeof answered)[number]['report']) => m!.metrics.micro.abstentionAccuracy },
+    { name: 'Quotes that exist', target: 1, of: (m: (typeof answered)[number]['report']) => m!.metrics.grounding.rate },
+  ];
+  const labels = manifest.review.status === 'reviewed' ? 'Labels reviewed by people.' : 'Labels drafted by an AI assistant, not reviewed by people.';
+  writeFileSync(file, barChart({ title: `Models on ${manifest.version}`, subtitle: `${answered[0]!.report!.dataset.cases} synthetic conversations. ${labels}`, series: answered.map((r) => `${r.model}${r.critic ? ` + ${r.critic}` : ''}`), panels: [{ title: manifest.version, note: `${manifest.purpose} set`, rows: rows.map((x) => ({ name: x.name, target: x.target, values: answered.map((r) => x.of(r.report)) })) }] }));
+  print(`\nchart: ${file}`);
 }
 print(`\nspent $${c.spentUsd.toFixed(4)}${c.approvedUsd === null ? '' : ` of $${c.approvedUsd} approved`}`);

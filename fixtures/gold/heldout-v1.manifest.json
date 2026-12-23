@@ -1,6 +1,6 @@
 {
   "version": "heldout-v1",
-  "purpose": "held-out",
+  "purpose": "development",
   "cases": 42,
   "sha256": "1db6c836ff4bd3a5df0b79d1b292c20352fd4d2aab42df2b9c777417fd347aa4",
   "labelledBy": "AI-drafted (Claude, during development of this repository)",
@@ -8,6 +8,6 @@
     "status": "unreviewed",
     "reviewers": [],
     "reviewedAt": null,
-    "notes": "Labels have not been reviewed by a person. Follow fixtures/gold/README.md."
+    "notes": "Held out until 2026-12-23, then used for error analysis: development since. Labels have not been reviewed by a person. Follow fixtures/gold/README.md."
   }
 }

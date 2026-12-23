@@ -1,0 +1,172 @@
+{
+  "commit": "9f6df1d",
+  "provider": "mock/mock-rules-v1",
+  "measured": "2026-12-23",
+  "note": "Measured by running this commit's own evaluation code. For final-v1 it was only told the names of the new categories.",
+  "sets": {
+    "gold-v2": {
+      "cases": 73,
+      "topicAccuracy": {
+        "correct": 59,
+        "total": 73,
+        "rate": 0.8082191780821918,
+        "low": 0.7034449738686679,
+        "high": 0.8821763910901279
+      },
+      "semanticCorrectness": {
+        "correct": 26,
+        "total": 73,
+        "rate": 0.3561643835616438,
+        "low": 0.25604500466575497,
+        "high": 0.4706650250201402
+      },
+      "micro": {
+        "tp": 136,
+        "fp": 9,
+        "fn": 53,
+        "precision": 0.9379310344827586,
+        "recall": 0.7195767195767195,
+        "f1": 0.8143712574850299,
+        "abstentionAccuracy": 0.9611650485436893
+      },
+      "wrongRate": {
+        "wrong": 9,
+        "accepted": 145,
+        "rate": 0.06206896551724138
+      },
+      "hallucinationRate": {
+        "hallucinated": 4,
+        "accepted": 145,
+        "rate": 0.027586206896551724
+      },
+      "grounding": {
+        "grounded": 147,
+        "spans": 147,
+        "rate": 1
+      }
+    },
+    "heldout-v1": {
+      "cases": 42,
+      "topicAccuracy": {
+        "correct": 15,
+        "total": 42,
+        "rate": 0.35714285714285715,
+        "low": 0.22989188315618772,
+        "high": 0.5083363428054419
+      },
+      "semanticCorrectness": {
+        "correct": 3,
+        "total": 42,
+        "rate": 0.07142857142857142,
+        "low": 0.02459040987330592,
+        "high": 0.19009426801158313
+      },
+      "micro": {
+        "tp": 42,
+        "fp": 5,
+        "fn": 62,
+        "precision": 0.8936170212765957,
+        "recall": 0.40384615384615385,
+        "f1": 0.5562913907284768,
+        "abstentionAccuracy": 0.984375
+      },
+      "wrongRate": {
+        "wrong": 5,
+        "accepted": 47,
+        "rate": 0.10638297872340426
+      },
+      "hallucinationRate": {
+        "hallucinated": 1,
+        "accepted": 47,
+        "rate": 0.02127659574468085
+      },
+      "grounding": {
+        "grounded": 48,
+        "spans": 48,
+        "rate": 1
+      }
+    },
+    "review-v1": {
+      "cases": 48,
+      "topicAccuracy": {
+        "correct": 20,
+        "total": 48,
+        "rate": 0.4166666666666667,
+        "low": 0.2884966777841157,
+        "high": 0.5571866771602373
+      },
+      "semanticCorrectness": {
+        "correct": 4,
+        "total": 48,
+        "rate": 0.08333333333333333,
+        "low": 0.032883756818091775,
+        "high": 0.1955330179036728
+      },
+      "micro": {
+        "tp": 45,
+        "fp": 21,
+        "fn": 51,
+        "precision": 0.6818181818181818,
+        "recall": 0.46875,
+        "f1": 0.5555555555555556,
+        "abstentionAccuracy": 0.875
+      },
+      "wrongRate": {
+        "wrong": 21,
+        "accepted": 66,
+        "rate": 0.3181818181818182
+      },
+      "hallucinationRate": {
+        "hallucinated": 12,
+        "accepted": 66,
+        "rate": 0.18181818181818182
+      },
+      "grounding": {
+        "grounded": 66,
+        "spans": 66,
+        "rate": 1
+      }
+    },
+    "final-v1": {
+      "cases": 70,
+      "topicAccuracy": {
+        "correct": 20,
+        "total": 70,
+        "rate": 0.2857142857142857,
+        "low": 0.19322220378719757,
+        "high": 0.40050196581720254
+      },
+      "semanticCorrectness": {
+        "correct": 1,
+        "total": 70,
+        "rate": 0.014285714285714285,
+        "low": 0.002526246457890312,
+        "high": 0.07658187131208327
+      },
+      "micro": {
+        "tp": 59,
+        "fp": 16,
+        "fn": 120,
+        "precision": 0.7866666666666666,
+        "recall": 0.329608938547486,
+        "f1": 0.4645669291338582,
+        "abstentionAccuracy": 0.9504950495049505
+      },
+      "wrongRate": {
+        "wrong": 16,
+        "accepted": 75,
+        "rate": 0.21333333333333335
+      },
+      "hallucinationRate": {
+        "hallucinated": 5,
+        "accepted": 75,
+        "rate": 0.06666666666666667
+      },
+      "grounding": {
+        "grounded": 75,
+        "spans": 75,
+        "rate": 1
+      }
+    }
+  }
+}

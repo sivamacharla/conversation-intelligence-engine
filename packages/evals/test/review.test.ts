@@ -27,7 +27,8 @@ describe('review-v1', () => {
   });
   it('does not claim a human review', () => {
     const m = JSON.parse(readFileSync(file('review-v1.manifest.json'), 'utf8')) as { purpose: string; review: object };
-    expect(m).toMatchObject({ purpose: 'for-review', review: { status: 'unreviewed', reviewers: [], reviewedAt: null } });
+    // Written for review, then used to study errors, so it can no longer show how well a change generalises.
+    expect(m).toMatchObject({ purpose: 'development', review: { status: 'unreviewed', reviewers: [], reviewedAt: null } });
   });
 });
 
