@@ -21,10 +21,18 @@ x-app-env: &app-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
   INGEST_STORAGE_DIR: /data/uploads
+  # An S3 bucket instead of the shared volume when STORAGE_DRIVER=s3 (docs/DEPLOYMENT.md).
+  STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_REGION: ${S3_REGION:-}
+  S3_PREFIX: ${S3_PREFIX:-}
+  S3_KMS_KEY_ID: ${S3_KMS_KEY_ID:-}
   # Paid services stay off unless chosen here and given a price; each organization also needs limits.
   LLM_PROVIDER: ${LLM_PROVIDER:-mock}
   LLM_PRICES: ${LLM_PRICES:-}
   LLM_ROUTES: ${LLM_ROUTES:-}
+  LLM_FALLBACKS: ${LLM_FALLBACKS:-}
+  LLM_MODEL_SETTINGS: ${LLM_MODEL_SETTINGS:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   OPENAI_MODEL: ${OPENAI_MODEL:-}
   BEDROCK_REGION: ${BEDROCK_REGION:-}

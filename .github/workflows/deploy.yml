@@ -1,0 +1,130 @@
+name: deploy
+
+# Puts a commit of main on AWS. Started by hand, and only after ci passed for that commit:
+#   check   nothing is built unless ci passed and the environment waits for a person
+#   build   images and web app, scanned, without any cloud access
+#   release a person approves (GitHub environment), then: push, migrate, move the services, check, or undo
+#
+# AWS is reached through OIDC: the job gets credentials for one hour and there is no key to store.
+# The environment holds one variable, AWS_DEPLOY, with the output of
+#   terraform output -json deploy
+# Nothing in it is secret. Without it this workflow stops at its first step.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to
+        type: choice
+        options: [portfolio, production]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Only main, only after ci, only with an approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Only main is deployed."; exit 1; }
+          # The run of ci for this commit on main. Its jobs are not asked by name: this workflow has a job called check too.
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=1" --jq '.workflow_runs[0].conclusion // "not there or not finished"')
+          [ "$result" = success ] || { echo "::error::ci is '$result' for $GITHUB_SHA."; exit 1; }
+          people=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')
+          [ "$people" -gt 0 ] || { echo "::error::The environment '$ENVIRONMENT' has no required reviewer (Settings, Environments)."; exit 1; }
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Images
+        run: |
+          set -euo pipefail
+          for part in api worker migrate; do docker build -f infra/docker/Dockerfile --target $part -t "cie-$part:$GITHUB_SHA" .; done
+      - name: Known vulnerabilities with a fix stop the release
+        run: |
+          set -euo pipefail
+          for part in api worker migrate; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache aquasec/trivy:0.68.2 image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "cie-$part:$GITHUB_SHA"
+          done
+      - name: Web app
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm --filter @cie/web... build
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+      - run: docker save "cie-api:$GITHUB_SHA" "cie-worker:$GITHUB_SHA" "cie-migrate:$GITHUB_SHA" | gzip > images.tar.gz
+      # What was scanned is what is released: the next job builds nothing.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            images.tar.gz
+            apps/web/dist/
+          retention-days: 5
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Waits here for the reviewer. Only a job in this environment can take the AWS role.
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Settings from Terraform
+        env:
+          AWS_DEPLOY: ${{ vars.AWS_DEPLOY }}
+        run: |
+          set -euo pipefail
+          [ -n "$AWS_DEPLOY" ] || { echo "::error::The environment has no variable AWS_DEPLOY (infra/terraform/README.md)."; exit 1; }
+          # One line per setting; a value with a line break could add settings of its own.
+          jq -re 'to_entries[] | select((.key | test("^[A-Z_]+$")) and (.value | tostring | test("^[^\\n\\r]*$"))) | "\(.key)=\(.value)"' <<< "$AWS_DEPLOY" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+      # v6.3.3, by commit: this step is the one that receives AWS credentials.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: deploy-${{ github.run_id }}
+      - name: Push the images
+        run: |
+          set -euo pipefail
+          gunzip -c images.tar.gz | docker load
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for part in api worker migrate; do
+            # Tags cannot be overwritten. A commit that is deployed again is already there.
+            if aws ecr describe-images --repository-name "$REPOSITORY/$part" --image-ids imageTag="$GITHUB_SHA" > /dev/null 2>&1; then echo "$part is already there"; continue; fi
+            docker tag "cie-$part:$GITHUB_SHA" "$REGISTRY/$REPOSITORY/$part:$GITHUB_SHA"
+            docker push --quiet "$REGISTRY/$REPOSITORY/$part:$GITHUB_SHA"
+          done
+      - name: Migrate, move the services, publish, check, or undo
+        run: node scripts/deploy-aws.mjs --tag "$GITHUB_SHA" --web apps/web/dist
+      - if: always()
+        run: docker logout "$REGISTRY" || true

@@ -59,15 +59,27 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm test:scripts
       # API (PostgreSQL) and worker (PostgreSQL + Redis) integration tests.
       - run: pnpm test:integration
+      # The same storage tests once more against a real S3 server instead of the fake one.
+      - name: Storage against an S3-compatible server
+        run: |
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 -v "$PWD/infra/dev/seaweedfs-s3.json:/etc/s3.json:ro" chrislusf/seaweedfs:4.02 server -s3 -s3.config=/etc/s3.json -dir=/data
+          for _ in $(seq 1 30); do node scripts/s3-test-bucket.mjs && break; sleep 2; done
+          pnpm --filter @cie/storage test
+        env:
+          CIE_S3_TEST_ENDPOINT: http://127.0.0.1:8333
+          # Placeholders for the throwaway server above, the ones in infra/dev/seaweedfs-s3.json.
+          AWS_ACCESS_KEY_ID: cie_local_app
+          AWS_SECRET_ACCESS_KEY: cie_local_dev_only
       - name: Mock evaluation (invariants gate; accuracy is reported, not claimed)
         id: eval
         run: pnpm eval:check
-      - name: Gold evaluation (mock; safety invariants gated, accuracy reported)
+      - name: Labelled evaluation sets (mock; safety, and no result worse than the recorded one)
         id: gold
         if: always() && steps.eval.outcome != 'skipped'
-        run: pnpm eval:gold && pnpm eval:heldout && pnpm eval:gold --set review-v1
+        run: pnpm eval:gold && pnpm eval:heldout && pnpm eval:gold --set review-v1 && pnpm eval:gold --set final-v1
       - name: Keep the evaluation report
         # Also when the eval fails, but not when an earlier step failed and it never ran.
         if: always() && steps.eval.outcome != 'skipped'
@@ -98,6 +110,21 @@ jobs:
         # Blocking since the last known advisories were cleared; see docs/SECURITY.md.
         run: pnpm audit:deps
 
+  # The AWS configuration without an AWS account: valid, tested against a pretend AWS, and scanned.
+  infrastructure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/test-infra.mjs
+      - name: Scan the infrastructure code
+        run: docker run --rm -v "$PWD/infra/terraform:/w:ro" aquasec/trivy:0.68.2 config --quiet --exit-code 1 --severity MEDIUM,HIGH,CRITICAL --tf-vars /w/envs/production.tfvars /w
+      - name: Check the workflows
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+
   # Builds the production images and runs the whole stack once: HTTPS, invitation, uploads, analysis,
   # chat, then a killed worker, Redis and PostgreSQL restarts, and a backup restored.
   production-stack:
@@ -119,6 +146,11 @@ jobs:
             echo "TLS_DIR=$RUNNER_TEMP/certs"
           } > production.env
       - run: docker compose -f docker-compose.prod.yml --env-file production.env --profile audio up -d --build --wait --wait-timeout 300
+      - name: Known vulnerabilities with a fix
+        run: |
+          for part in api worker migrate web; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache aquasec/trivy:0.68.2 image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 cie-$part:local || exit 1
+          done
       - run: NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/certs/tls.crt" node scripts/smoke-prod.mjs --env-file production.env --faults
       - name: Container logs
         if: failure()

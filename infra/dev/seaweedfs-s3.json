@@ -1,0 +1,7 @@
+{
+  "identities": [
+    { "name": "app", "credentials": [{ "accessKey": "cie_local_app", "secretKey": "cie_local_dev_only" }], "actions": ["Read:cie-uploads", "Write:cie-uploads", "List:cie-uploads"] },
+    { "name": "stranger", "credentials": [{ "accessKey": "cie_local_stranger", "secretKey": "cie_local_dev_only" }], "actions": ["Read:other", "Write:other", "List:other"] },
+    { "name": "setup", "credentials": [{ "accessKey": "cie_local_setup", "secretKey": "cie_local_dev_only" }], "actions": ["Admin"] }
+  ]
+}

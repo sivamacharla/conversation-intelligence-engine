@@ -26,3 +26,11 @@ playwright-report/
 # Mutation reports only: docs/reports holds the QA reports and belongs in the repository.
 /packages/*/reports/
 /apps/*/reports/
+
+# Terraform: state and plans can contain anything; real settings stay on the machine that applies them.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.backend.hcl
+*.auto.tfvars

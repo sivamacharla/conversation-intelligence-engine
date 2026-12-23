@@ -32,6 +32,8 @@ FROM ${RUNTIME_IMAGE} AS runtime
 # Prisma finds its engine by asking a shell about the system; there is none, so the path is given.
 ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps PRISMA_QUERY_ENGINE_LIBRARY=/app/prisma-engine.so.node
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/uploads /data/uploads
+# Amazon's certificate authority for RDS, which no system trusts by itself (infra/aws/certs/README.md).
+COPY --chown=root:root infra/aws/certs /app/certs
 WORKDIR /app
 
 # The only image with the Prisma CLI. It holds the database owner's password, runs once and exits.
@@ -39,6 +41,9 @@ FROM ${RUNTIME_IMAGE} AS migrate
 ENV NODE_ENV=production PRISMA_HIDE_UPDATE_MESSAGE=1 CHECKPOINT_DISABLE=1 PRISMA_SCHEMA_ENGINE_BINARY=/app/schema-engine
 WORKDIR /app
 COPY --from=build --chown=root:root /out/migrate ./
+# On a managed database, run setup-database.mjs instead: it creates the services' role first.
+COPY --chown=root:root infra/docker/setup-database.mjs ./
+COPY --chown=root:root infra/aws/certs /app/certs
 CMD ["node_modules/prisma/build/index.js", "migrate", "deploy"]
 
 FROM runtime AS api
