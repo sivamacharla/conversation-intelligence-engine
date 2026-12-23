@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -41,6 +42,30 @@ describe('comparing real models', () => {
     // A first look at a few cases is announced at the price of a few cases.
     expect((await estimateCost(path, [p.provider], prices, 5)).worstUsd).toBeLessThan(cost.worstUsd / 4);
   });
+  it('the command says what it would cost without a key or an account, calls nobody, and stops', async () => {
+    let requests = 0;
+    const server = createServer((_, res) => (requests++, res.writeHead(500).end()));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, LLM_PRICES: '{"small":{"inputPerMTok":0.1,"outputPerMTok":0.5}}', OPENAI_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
+    const run = (...providers: string[]) =>
+      new Promise<{ code: number | null; out: string }>((done) => {
+        const c = spawn(process.execPath, ['--import', 'tsx', 'src/eval/compare-cli.ts', '--set', 'review-v1', '--limit', '2', '--providers', providers.join()], { cwd: fileURLToPath(new URL('..', import.meta.url)), env });
+        let out = '';
+        for (const s of [c.stdout, c.stderr]) s.on('data', (d: Buffer) => (out += d.toString()));
+        c.on('close', (code) => done({ code, out }));
+      });
+    try {
+      const [known, unknown] = await Promise.all([run('openai:small', 'bedrock:small'), run('openai:no-price')]);
+      expect(known.out).toMatch(/2 of 48 cases\. At most \$\d+\.\d\d/);
+      expect(known.out).toContain('Nothing was run.');
+      expect(known.code).toBe(3);
+      expect(unknown.out).toContain('No price is configured for no-price');
+      expect(unknown.code).toBe(1);
+      expect(requests).toBe(0);
+    } finally {
+      server.close();
+    }
+  }, 60_000);
   it('stops at the approved limit, says so, and reports no made-up result for that model', async () => {
     const p = paid();
     const c = await compareModels({ path, manifest, providers: [new MockProvider({ handlers: mockHandlers }), p.provider], prices, approval: { maxCostUsd: 12 } });

@@ -26,11 +26,14 @@ const path = `../../fixtures/gold/${values.set}.jsonl`;
 const manifest = GoldManifest.parse(JSON.parse(readFileSync(`../../fixtures/gold/${values.set}.manifest.json`, 'utf8')));
 if (createHash('sha256').update(readFileSync(path)).digest('hex') !== manifest.sha256) throw new Error('The set does not match its manifest.');
 const prices = pricesFromEnv();
+const approved = values['approve-spend-usd'] === undefined ? null : Number(values['approve-spend-usd']);
 /** One entry of --providers. Fallbacks are left out: an answer from another model is not this model's. */
 function providerFor(spec: string) {
   const [, name, model, critic] = /^([a-z]+)(?::([^~]+))?(?:~(.+))?$/.exec(spec.trim()) ?? [];
   if (!name) throw new Error(`--providers: ${JSON.stringify(spec)} is not provider, provider:model or provider:model~critic-model`);
   const env: NodeJS.ProcessEnv = { ...process.env, LLM_PROVIDER: name, LLM_FALLBACKS: undefined };
+  // Without approval this only counts and stops below, before any call: an estimate needs no account.
+  if (approved === null) Object.assign(env, { OPENAI_API_KEY: 'none', BEDROCK_REGION: env.BEDROCK_REGION || 'us-east-1' });
   if (model) Object.assign(env, name === 'bedrock' ? { BEDROCK_MODEL_ID: model } : { OPENAI_MODEL: model });
   // Named models are compared as named, whatever routes the deployment uses.
   if (model || critic) env.LLM_ROUTES = critic ? JSON.stringify({ 'critic.review': critic }) : undefined;
@@ -43,7 +46,6 @@ function providerFor(spec: string) {
 const providers = values.providers.split(',').map(providerFor);
 const cost = await estimateCost(path, providers, prices, limit);
 print(`${manifest.version} (${manifest.purpose}, labels ${manifest.review.status}): ${Math.min(limit ?? manifest.cases, manifest.cases)} of ${manifest.cases} cases. At most $${cost.typicalUsd.toFixed(2)} when every call works the first time, and never more than $${cost.worstUsd.toFixed(2)}.`);
-const approved = values['approve-spend-usd'] === undefined ? null : Number(values['approve-spend-usd']);
 if (providers.some((p) => p.name !== 'mock') && approved === null) {
   print('Nothing was run. To run the paid providers, add --approve-spend-usd with the most this comparison may cost.');
   process.exit(3);
