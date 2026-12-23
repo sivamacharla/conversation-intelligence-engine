@@ -1,9 +1,10 @@
 import { sanitizeFreeText, sliceGraphemes, ToolArgs, truncateSafely, type ChatToolBackend, type EvidenceItem, type ToolName, type ToolOutput } from '@cie/agents';
-import { AppError, wilson, type Fact, type FactMetric, type FactWindow, type RateEstimate, type ResultScope, type TopicTrendDto, type TrendFact } from '@cie/contracts';
+import { AppError, wilson, type Fact, type FactMetric, type FactWindow, type Ranking, type RateEstimate, type ResultScope, type TopicTrendDto, type TrendFact } from '@cie/contracts';
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { lockConversations } from '../deletion';
 import { decodeCursor, encodeCursor, TimeIdCursor } from '../cursor';
 import { escapeLike } from '../queries';
-import { groupRates, latestExtractions, NOT_ANALYSED, queryLatest, readOnly, resolveTaxonomy, sum, topicTrends, windowCells, type Cell, type Measure } from './analytics';
+import { groupBy, latestExtractions, NOT_ANALYSED, queryLatest, readOnly, resolveTaxonomy, sum, topicTrends, windowCells, type Cell, type Measure } from './analytics';
 
 /** Numerator and denominator of each rate, as RATE_DEFINITIONS describes them. The dashboard uses the same measures. */
 export const RATE_MEASURES: Record<Exclude<FactMetric, 'topic_share'>, { num: Measure; den: Measure }> = {
@@ -58,10 +59,13 @@ export function createChatToolBackend(prisma: PrismaClient, organizationId: stri
           const window = windowOf(from, s.to);
           const analysed = sum(cs, 'analysed');
           const topics = topicTrends(cs, [], minSupport).filter((t) => t.key !== 'unclassified' && t.current.count > 0);
+          const enough = topics.filter((t) => t.current.share.sufficient).length;
           return {
             scope: scopeOf(cs, window),
             facts: topics.slice(0, MAX_FACTS).map((t, i) => fact(i + 1, 'topic_share', { dimension: 'topic', key: t.key, label: t.label }, window, t.current.share)),
             trends: [],
+            // The largest topics are listed. When there are more, the smallest is not among them.
+            ranking: { groups: enough, orders: topics.length > MAX_FACTS ? ['highest'] : ['highest', 'lowest'] },
             evidence: [],
             insufficient: analysed < minSupport || topics.length === 0,
           };
@@ -75,7 +79,7 @@ export function createChatToolBackend(prisma: PrismaClient, organizationId: stri
           const window = windowOf(from, s.to);
           const analysed = cs.filter((c) => c.topic !== NOT_ANALYSED);
           const labels = new Map(analysed.map((c) => [c.topic, c.label ?? c.topic]));
-          const groups = groupRates(analysed, (c) => c[dimension], num, den, minSupport).slice(0, MAX_FACTS - 1);
+          const { groups, ranking } = listGroups(analysed, (c) => c[dimension], num, den, minSupport, MAX_FACTS - 1);
           const overall = wilson(sum(analysed, num), sum(analysed, den), minSupport);
           return {
             scope: scopeOf(cs, window),
@@ -84,6 +88,7 @@ export function createChatToolBackend(prisma: PrismaClient, organizationId: stri
               ...groups.map((g, i) => fact(i + 2, metric, { dimension, key: g.group, label: dimension === 'topic' ? (labels.get(g.group) ?? g.group) : g.group }, window, g.rate)),
             ],
             trends: [],
+            ranking,
             evidence: [],
             insufficient: !overall.sufficient,
           };
@@ -153,6 +158,26 @@ export function createChatToolBackend(prisma: PrismaClient, organizationId: stri
       }).map((e) => e.id);
     },
   };
+}
+
+/**
+ * The groups to show for a rate, and what can be said about their order (P412). Up to `max`: all of
+ * them, largest first. Beyond that the list is cut so that both ends of the ranking stay on it; it
+ * used to keep the largest groups, and "the highest rate" was then only the highest among those.
+ */
+function listGroups(cells: Cell[], key: (c: Cell) => string, num: Measure, den: Measure, minSupport: number, max: number): { groups: Array<{ group: string; rate: RateEstimate }>; ranking: Ranking } {
+  const all = [...groupBy(cells, key).entries()]
+    .map(([group, cs]) => ({ group, rate: wilson(sum(cs, num), sum(cs, den), minSupport) }))
+    .filter((g) => g.rate.denominator > 0)
+    .sort((a, b) => b.rate.denominator - a.rate.denominator || a.group.localeCompare(b.group));
+  const enough = all.filter((g) => g.rate.sufficient);
+  const ranking: Ranking = { groups: enough.length, orders: ['highest', 'lowest'] };
+  if (enough.length <= max) return { groups: all.slice(0, max), ranking };
+  // Ties are ordered by name, as in the ranking sentence.
+  const by = (sign: 1 | -1) => [...enough].sort((a, b) => sign * (b.rate.rate! - a.rate.rate!) || a.group.localeCompare(b.group));
+  const top = by(1).slice(0, Math.ceil(max / 2));
+  const bottom = by(-1).filter((g) => !top.includes(g)).slice(0, max - top.length);
+  return { groups: [...top, ...bottom.reverse()], ranking };
 }
 
 interface EvidenceRow {
@@ -287,6 +312,9 @@ export async function saveExchange(prisma: PrismaClient, x: Exchange): Promise<C
   return prisma.$transaction(async (tx) => {
     const [thread] = await tx.$queryRaw<Array<{ title: string }>>`SELECT title FROM chat_threads WHERE id = ${x.threadId}::uuid AND organization_id = ${x.organizationId}::uuid AND answering_token = ${x.claim}::uuid AND answering_until > now() FOR UPDATE`;
     if (!thread) throw new AppError('conflict', 'This answer took too long and was discarded. Ask again.');
+    // A conversation deleted while the answer was being written must not live on in it (P402).
+    const quoted = new Set((x.toolResults as ReadonlyArray<{ evidence?: ReadonlyArray<{ conversationId: string }> }>).flatMap((r) => (r.evidence ?? []).map((e) => e.conversationId)));
+    if ((await lockConversations(tx, x.organizationId, quoted)).size !== quoted.size) throw new AppError('conflict', 'A conversation this answer quotes has just been deleted. Ask again.');
     // Strictly after the last message, even if this server's clock is behind the one that wrote it.
     const last = await tx.chatMessage.findFirst({ where: { threadId: x.threadId, organizationId: x.organizationId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { createdAt: true } });
     const asked = new Date(Math.max(Date.now(), (last?.createdAt.getTime() ?? 0) + 1));

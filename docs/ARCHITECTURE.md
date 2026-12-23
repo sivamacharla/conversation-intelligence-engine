@@ -1,4 +1,4 @@
-# Architecture (milestones 1 to 4)
+# Architecture
 
 ## The system at a glance
 
@@ -36,7 +36,8 @@ so losing it loses nothing. Dashed lines are optional or carry no state.
 The sections below follow the milestones: ingestion (1), the
 [analysis engine](#analysis-engine-milestone-2) (2),
 [analytics, chat and actions](#milestone-3-intelligence-chat-actions-and-feedback) (3), and
-[grounding, recovery, budgets, accounts and audio](#milestone-4-grounding-recovery-budgets-accounts-and-audio) (4).
+[grounding, recovery, budgets, accounts and audio](#milestone-4-grounding-recovery-budgets-accounts-and-audio) (4),
+and what the [release review](#release-review-deletion-late-work-and-honest-lists) changed.
 
 ## Data flow
 
@@ -323,7 +324,7 @@ The cost is that a true paraphrase is refused as well, and answers read plainly.
 | Announced through the outbox, in the transaction that created it | yes | yes | yes | yes |
 | Claimed by compare-and-set with a lease | task lease | job heartbeat | lease | lease |
 | Heartbeat while working | yes | yes | yes | yes |
-| Commit refuses a worker that lost its claim | yes | yes (batch fence) | yes | yes |
+| Commit refuses a worker that lost its claim | yes | yes (attempt number, batch fence) | yes | yes |
 | Attempts limited | `max_attempts` | 3 | 3 | 3 |
 | Repeating it is harmless because of | `UNIQUE (run, conversation)` | row deduplication | `UNIQUE` live SHA-256 | one execution row per proposal |
 | Can be cancelled | yes | yes | yes | before it runs |
@@ -339,7 +340,9 @@ accept an idempotency key; the mock ones only write to this database.
 A paid call passes three gates or is not made: the model has a configured price; the organization has
 daily and monthly limits; the run's budget has room. Each call reserves its worst case with the limit
 in the `WHERE` clause, in one transaction with a reservation row, and is settled exactly once. A
-reservation left by a dead process is charged at its worst case after 15 minutes. `LLM_ROUTES` can give
+reservation left by a dead process is charged at its worst case after 15 minutes; if the call reports after
+all, what it used replaces the assumption, once. A call can still use more than its reservation: then all of it is
+charged and the next call is refused, so a limit can be passed by the difference of the calls in flight and not more. `LLM_ROUTES` can give
 some purposes another model of the same provider; it is configuration and never reacts to errors.
 
 ### Accounts, retention and deletion
@@ -347,7 +350,7 @@ some purposes another model of the same provider; it is configuration and never 
 Password accounts and invitations exist only when demo sign-in is off, and the reverse (ADR 0006).
 Conversations can expire after a number of days per organization. Deleting a conversation deletes its
 segments, extractions and evidence by foreign key, and clears chat answers, insights and other copies
-of its text in the same transaction.
+of its text in the same transaction. How that holds while other work is running is described below.
 
 ### Recordings
 
@@ -363,6 +366,51 @@ and query plans are in [BENCHMARKS.md](BENCHMARKS.md).
 
 Schema additions: migrations `20261226000000` to `20261226000400` (statements and leases, spending
 limits, accounts and retention, audio jobs, indexes).
+
+## Release review: deletion, late work and honest lists
+
+### A deletion against everything that is running
+
+```text
+writer (answer, insight, extraction,         deletion
+topics, feedback)
+──────────────────────────────────────       ─────────────────────────────────────────────
+reads a quote ... minutes may pass ...
+BEGIN                                        BEGIN
+  lock the conversations FOR KEY SHARE         lock the conversations FOR UPDATE
+  leave out (or refuse) those that are gone    remove every copy and reference
+  write                                        leave a marker, delete
+COMMIT                                       COMMIT
+```
+
+The two locks exclude each other, so there are two orders and both are right: the deletion finds the new copy,
+or the writer finds the conversation gone. Locks are taken in id order. For an extraction this also means that
+one deleted conversation no longer fails the whole task, whose retry paid for the other nine again.
+
+Work can also start before a deletion and end long after it: an upload that is resumed, a recording whose worker
+died. The marker (`deletion_markers`: a hash of the external id, kept 30 days) is compared with the time the work was
+received. A new upload after the deletion is a person's decision and is accepted.
+
+### Stored files
+
+A file is removed right after the transaction that makes it unnecessary, and a process can die in between. No row
+then points to the file, so recovery starts from the folder: workers remove uploads older than an hour that no
+waiting or running job needs. Only "no such file in a folder that exists" counts as a lost upload; any other error
+is the storage's, and the job waits for it.
+
+### Lists that were cut
+
+A result shows at most ten groups. It used to keep the largest ones, and "highest rate" then meant the highest of
+those. Now the list keeps both ends of the ranking, says how many groups were compared, and corrects significance
+for all of them. Where a list keeps one end only (topics by size), the other end is not ranked at all.
+
+### Facts are checked, not trusted
+
+Every fact carries two counts. Its percentage and interval are recomputed from them wherever a sentence is written
+or checked, and a trend must follow from its two facts and its test. A fact that contradicts itself produces no
+sentence. Nothing in this code produces such facts today; the check is there for the day something does.
+
+Schema addition: migration `20261227000000_deletion_markers`.
 
 ## Decisions
 

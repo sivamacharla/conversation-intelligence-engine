@@ -1,3 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Patched versions of packages that a tool still pins to a vulnerable one. Each entry names the only
+# parent it applies to. Remove an entry when that parent asks for a patched version itself.
+overrides:
+  "@prisma/config>effect": "3.22.1" # GHSA-7589-6fvf-x4pw
+  "@prisma/config>deepmerge-ts": "8.0.0" # GHSA-ggr8-5vv4-36mx
+  "typed-rest-client>qs": "6.16.1" # GHSA-q8mj-m7cp-5q26, GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g, GHSA-6pq8-jhm2-2vcw

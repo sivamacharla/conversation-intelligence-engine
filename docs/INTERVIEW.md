@@ -36,7 +36,18 @@ because a much better rule did not move it. Lesson: test the test.
 
 **The held-out set hurt.** I improved the rules from 47% to 81% on the topics of my development cases. On
 cases I had not tuned for: 14% to 36%. Without the held-out set I would have reported 81%. What did
-carry over was the safety: accepted-but-wrong values fell from 21% to 2% there too.
+carry over was the restraint: values claimed although the call says nothing about them fell from 21% to 2%
+there too.
+
+**My own report misled.** That last figure used to stand here, and in the evaluation report, as "accepted but
+wrong". It only counted invented values, not wrong ones; with both it is 11% on the held-out set and 32% on
+a third set I wrote later. The number was right and its name was not. Lesson: check what a metric is
+called as carefully as how it is computed.
+
+**A right to be forgotten that forgot.** Deleting a conversation removed its text everywhere, in a test that did one
+thing at a time. With an answer, an insight or an upload in progress, a copy could be written a moment later, and a
+recording whose worker had died was transcribed again, paid for again, and stored again. Now a deletion and
+every writer of a quote lock the same row, and work from before a deletion cannot undo it.
 
 **"It retries" was not true.** After the milestone 3 report was written I found four ways for work to hang
 or repeat, among them approved actions stuck forever when a worker died at the wrong moment. I now write
@@ -57,10 +68,12 @@ users are in, not the state that is easy to measure.
 | --- | --- |
 | 0 of 48 unsupported statements accepted | Statements written by the same author as the checker |
 | 100% of quotes exist in the transcript | Enforced by code, so it should be 100% |
-| Topic 81% development, 36% held-out | Keyword rules, unreviewed labels |
+| Topic 81% development, 36% held-out, 42% on `review-v1` | Keyword rules, unreviewed labels |
+| Accepted but wrong: 6%, 11% and 32% on the same sets | The same. The third set has longer, more ordinary calls |
 | Throughput and latency in [BENCHMARKS.md](BENCHMARKS.md) | Instant mock model, one laptop |
 
-Never say: "81% accurate", "tested in production", "handles 100,000 customers".
+Never say: "81% accurate", "tested in production", "handles 100,000 customers", or "analysed 100,000
+conversations": the large benchmark stored and searched about 100,000 and analysed 5,000 of them.
 
 ## Likely questions
 

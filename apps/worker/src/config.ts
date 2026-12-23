@@ -40,6 +40,8 @@ const Env = z.object({
   /** Conversations extracted at once inside one task. */
   EXTRACTION_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /** The API's upload folder. When set, uploads left behind by a process that died are removed from it. */
+  INGEST_STORAGE_DIR: z.string().min(1).optional(),
   INGEST_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).max(200 * 1024 * 1024).default(DEFAULT_LIMITS.maxUploadBytes),
   INGEST_MAX_ROWS: z.coerce.number().int().min(1).max(200_000).default(DEFAULT_LIMITS.maxRows),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().url().optional(),

@@ -163,7 +163,8 @@ describe('withBudget', () => {
   it('a failed call still counts as a request', async () => {
     const tracker = new BudgetTracker({ maxRequests: 5, maxInputTokens: 1e6, maxOutputTokens: 1e6 });
     await errorOf(withBudget(new MockProvider({ handlers, faults: [{ fault: 'unavailable' }] }), tracker).generate(request()));
-    expect(tracker.used).toMatchObject({ requests: 1, inputTokens: 0, outputTokens: 0 });
+    // With its worst case: the provider did not say whether the model had run (N408).
+    expect(tracker.used).toMatchObject({ requests: 1, outputTokens: request().maxOutputTokens });
   });
 
   it('computes cost only from a configured price table', () => {

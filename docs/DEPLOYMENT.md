@@ -57,8 +57,9 @@ NODE_EXTRA_CA_CERTS=infra/docker/certs/tls.crt node scripts/smoke-prod.mjs --env
 
 It creates an organization, joins by invitation, uploads transcripts and a recording, runs an
 analysis, asks a question, checks headers, cookies, the database role and the logs, and deletes the
-organization again. With `--faults` it also kills the worker, restarts Redis and PostgreSQL during a
-run, and takes and restores a backup. Use `--faults` only on a stack without real data.
+organization again, and tries what a viewer and another organization must not do. With `--faults` it also kills
+the worker, restarts Redis and PostgreSQL during a run, takes and restores a backup, leaves a file behind for
+the workers to clean up, and signs in through two API containers to see that they share one rate limit. Use `--faults` only on a stack without real data.
 
 ## Configuration
 
@@ -72,7 +73,8 @@ would not hold across processes). An empty variable counts as unset.
   taken over when their lease ends (`TASK_LEASE_MS`, 60 s).
 - **Shutdown.** `docker compose stop` lets running tasks finish for 30 s, inside a 45 s grace period.
 - **Uploads** wait on the shared `uploads` volume. API and workers on different hosts need a shared
-  file system there; object storage is not implemented.
+  file system there; object storage is not implemented. Give each database its own volume: workers remove
+  uploads that their database does not need. If the volume is unreachable, jobs wait up to an hour for it.
 - **Paid services** stay off until all of these are true: a provider and key are configured, the
   model has a price (`LLM_PRICES`), and an administrator has set the organization's daily and
   monthly limits.
@@ -109,6 +111,14 @@ node scripts/restore.mjs backups/cie-<time>.dump --as cie_restored --app-role ci
   ALTER DATABASE cie_restored RENAME TO cie;
   ```
 
+- **Repeat the deletions.** Whatever was deleted after the backup is back. List it from the old database, and delete it
+  again through `POST /v1/conversations/:id/delete` before anyone uses the restored one. Retention repeats by itself.
+
+  ```sql
+  SELECT organization_id, entity_id, created_at FROM audit_events
+  WHERE action = 'conversation_deleted' AND created_at > '<time of the backup>';
+  ```
+
 - Redis needs no backup. Every unit of work is a row in PostgreSQL; workers announce it again.
 - Uploads that were still waiting are not in the backup; their jobs fail and can be uploaded again.
 - Nothing here schedules backups or copies them to another machine. Do both before relying on it.
@@ -120,11 +130,11 @@ Scanned on 2026-12-22 with grype 0.124.0:
 | Image | Critical | High | Medium | Fix available |
 | --- | --- | --- | --- | --- |
 | `api`, `worker` | 0 | 10 | 14 | none of them |
-| `migrate` | 0 | 12 | 14 | 2, through Prisma 7 |
+| `migrate` | 0 | 10 | 14 | none of them |
 | `web` | 0 | 0 | 1 | no |
 
-The API, worker and web images contain no npm package with a known vulnerability. The migration image has the two
-in the Prisma command-line tool ([SECURITY.md](SECURITY.md#known-gaps)). The remaining findings are in glibc and the
+No image contains an npm package with a known vulnerability. The migration image had two, in the Prisma command-line
+tool, until they were overridden ([SECURITY.md](SECURITY.md#known-gaps)). The remaining findings are in glibc and the
 GCC runtime libraries, for which Debian offers no fix in this release. The first version
 of these images, on `node:24-bookworm-slim` and nginx 1.29, had 4 and 42 critical findings; that is
 why they were changed. The result ages: scan again and rebuild with `--pull` regularly.

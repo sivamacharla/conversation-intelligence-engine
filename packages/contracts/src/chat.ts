@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Instant } from './common';
-import { Fact, ResultScope, TrendFact, VerifiedStatement } from './facts';
+import { Fact, Ranking, ResultScope, TrendFact, VerifiedStatement } from './facts';
 
 export const CHAT_STATUSES = ['answered', 'insufficient_evidence', 'declined', 'failed'] as const;
 
@@ -19,6 +19,7 @@ export const ChatToolResultDto = z.object({
   scope: ResultScope.nullable().default(null),
   facts: z.array(Fact).catch([]).default([]),
   trends: z.array(TrendFact).catch([]).default([]),
+  ranking: Ranking.optional(),
   evidence: z.array(ChatEvidenceDto),
   /** Only on answers stored before facts carried their own metric and subject. */
   summary: z.string().optional(),

@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { mockHandlers } from '@cie/agents';
-import { applyRetention, executeAction, expireActions, expireReservations, reconcileActions, reconcileAnalysis, reconcileAudioJobs, reconcileIngestionJobs, relayOutbox, runAudioJob, runIngestionJob, type ClaimedTask, type PrismaClient } from '@cie/db';
+import { applyRetention, executeAction, expireActions, expireReservations, reconcileActions, reconcileAnalysis, reconcileAudioJobs, reconcileIngestionJobs, relayOutbox, runAudioJob, runIngestionJob, sweepStoredFiles, type ClaimedTask, type PrismaClient } from '@cie/db';
 import { contextFromTraceparent } from '@cie/observability';
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { createProvider, type LlmProvider } from '@cie/providers';
@@ -33,7 +33,7 @@ export interface RunningWorker {
   /** Stops taking jobs, waits up to SHUTDOWN_GRACE_MS for running ones, then aborts them. */
   stop(): Promise<void>;
   relayOnce(): Promise<{ published: number; failed: number }>;
-  reconcileOnce(): Promise<{ expired: number; reannounced: number; expiredActions: number; actions: { recovered: number; exhausted: number; reannounced: number }; ingestionJobs: { requeued: number; reannounced: number; exhausted: number }; audioJobs: { requeued: number; reannounced: number; exhausted: number } }>;
+  reconcileOnce(): Promise<{ expired: number; reannounced: number; expiredActions: number; actions: { recovered: number; exhausted: number; reannounced: number }; ingestionJobs: { requeued: number; reannounced: number; exhausted: number }; audioJobs: { requeued: number; reannounced: number; exhausted: number }; storedFiles: number }>;
   /** The background loops have run recently: used by the container health check. */
   healthy(): boolean;
 }
@@ -175,8 +175,10 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
     const actions = await reconcileActions(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
     const jobs = await reconcileIngestionJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
     const audio = await reconcileAudioJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
+    const storedFiles = config.INGEST_STORAGE_DIR ? await sweepStoredFiles(prisma, config.INGEST_STORAGE_DIR) : 0;
+    if (storedFiles) log.warn({ storedFiles }, 'removed stored uploads that nothing needed');
     if (audio.requeued + audio.exhausted + audio.reannounced + reservations + actions.recovered + actions.exhausted + actions.reannounced + jobs.requeued + jobs.exhausted + jobs.reannounced > 0) log.warn({ actions, jobs, audio, reservations }, 'recovered interrupted work');
-    return { ...result, expiredActions: expired, actions, ingestionJobs: jobs, audioJobs: audio };
+    return { ...result, expiredActions: expired, actions, ingestionJobs: jobs, audioJobs: audio, storedFiles };
   };
   const relayLoop = loop('relay', config.RELAY_INTERVAL_MS, log, relay);
   // Deletes what is past its retention; hourly is enough, and every worker may run it.

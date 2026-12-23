@@ -3,11 +3,12 @@
  * End-to-end check of a running production stack (docker-compose.prod.yml), through its public HTTPS
  * address, on a throwaway organization that it deletes at the end:
  *   NODE_EXTRA_CA_CERTS=<tls.crt> node scripts/smoke-prod.mjs --env-file production.env [--faults]
- * With --faults it also kills the worker and restarts PostgreSQL and Redis during work, and takes a
- * backup and restores it into a second database. Only for a stack without real data.
+ * With --faults it also kills the worker and restarts PostgreSQL and Redis during work, takes a
+ * backup and restores it into a second database, leaves a file behind for the workers to clean up, and
+ * runs two API containers to see that they share one rate limit. Only for a stack without real data.
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import crypto, { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
@@ -60,8 +61,9 @@ check('an unknown asset is 404, not the app', (await call('GET', '/assets/none.j
 
 // --- sign-in --------------------------------------------------------------------------------
 check('demo login does not exist', (await call('POST', '/v1/auth/demo-login', { email: 'admin@harborview.example' })).status === 404);
-const created = compose('run', '--rm', '--no-deps', 'api', 'dist/admin.js', '--slug', slug, '--name', 'Smoke', '--email', email, '--display-name', 'Root');
-const token = /#([A-Za-z0-9_-]{43})/.exec(created)?.[1];
+const bootstrap = (name, mail) => /#([A-Za-z0-9_-]{43})/.exec(compose('run', '--rm', '--no-deps', 'api', 'dist/admin.js', '--slug', name, '--name', 'Smoke', '--email', mail, '--display-name', 'Root'))?.[1];
+const cookieOf = (res) => (res.headers.get('set-cookie') ?? '').split(';')[0];
+const token = bootstrap(slug, email);
 const joined = await call('POST', '/v1/auth/accept-invitation', { token, password });
 const set = joined.headers.get('set-cookie') ?? '';
 check('the first administrator joins by invitation', joined.status === 200, joined.text.slice(0, 200));
@@ -96,6 +98,27 @@ check('chat answers from the data with sources', answer.message.status === 'answ
 const leaked = psql('cie', 'cie', "SELECT count(*) FROM conversations WHERE transcript_text LIKE '%415-555%'");
 check('no phone number was stored', leaked === '0', leaked);
 
+// --- who may do what, and to whom -------------------------------------------------------------
+const listed = (await call('GET', '/v1/conversations?limit=5')).json;
+const somebody = listed.items[0].id;
+const viewerMail = `viewer@${slug}.example`;
+const invited = (await call('POST', '/v1/members/invitations', { email: viewerMail, displayName: 'Viewer', role: 'viewer' })).json.token;
+const viewer = { cookie: cookieOf(await call('POST', '/v1/auth/accept-invitation', { token: invited, password }, { cookie: '' })) };
+const asViewer = await Promise.all([call('GET', `/v1/conversations/${somebody}`, undefined, viewer), call('POST', `/v1/conversations/${somebody}/delete`, {}, viewer), call('GET', '/v1/organization/export', undefined, viewer), call('GET', '/v1/members', undefined, viewer)]);
+check('a viewer can read, and cannot delete, export or see members', asViewer.map((r) => r.status).join() === '200,403,403,403', asViewer.map((r) => r.status).join());
+const otherSlug = `${slug}-b`;
+const other = { cookie: cookieOf(await call('POST', '/v1/auth/accept-invitation', { token: bootstrap(otherSlug, `root@${otherSlug}.example`), password }, { cookie: '' })) };
+const foreign = await Promise.all([call('GET', `/v1/conversations/${somebody}`, undefined, other), call('POST', `/v1/conversations/${somebody}/delete`, {}, other), call('GET', `/v1/ingestion/jobs/${job.id}`, undefined, other), call('GET', `/v1/audio/jobs/${audio.id}`, undefined, other), call('GET', `/v1/chat/threads/${thread}`, undefined, other)]);
+check('another organization\'s administrator gets 404 for every id', foreign.every((r) => r.status === 404), foreign.map((r) => r.status).join());
+check('and sees no conversations', (await call('GET', '/v1/conversations?limit=5', undefined, other)).json.items.length === 0);
+
+// --- deleting one conversation ------------------------------------------------------------------
+const quoted = (await call('POST', `/v1/chat/threads/${thread}/messages`, { question: 'Show me quotes about billing' })).json.message;
+const source = quoted.toolResults.flatMap((r) => r.evidence)[0];
+const gone = await call('POST', `/v1/conversations/${source.conversationId}/delete`, {});
+const after = (await call('GET', `/v1/chat/threads/${thread}`)).json.messages.find((m) => m.id === quoted.id);
+check('a deleted conversation is gone, and so is the stored answer that quoted it', gone.status === 204 && (await call('GET', `/v1/conversations/${source.conversationId}`)).status === 404 && !JSON.stringify(after).includes(source.externalId), after.content);
+
 if (values.faults) {
   const run = await startRun(100);
   docker('kill', 'cie-prod-worker-1'); // SIGKILL
@@ -117,16 +140,36 @@ if (values.faults) {
     let refused = false;
     try { execFileSync(process.execPath, ['scripts/restore.mjs', backup, '--as', copy], { stdio: 'pipe' }); } catch { refused = true; }
     check('restoring over an existing database is refused', refused);
+    // A copy of an old backup holds what was deleted since: see "Restoring" in docs/DEPLOYMENT.md.
   } finally {
     if (/^restore_check_[0-9a-f]{8}$/.test(copy)) psql('cie', 'postgres', `DROP DATABASE IF EXISTS "${copy}" WITH (FORCE)`);
     rmSync('backups/smoke', { recursive: true, force: true });
   }
+
+  // What a process leaves that dies right after its commit: an old file that no job refers to.
+  const inApi = (script) => compose('exec', '-T', 'api', '/nodejs/bin/node', '-e', script).trim();
+  const orphan = `/data/uploads/${crypto.randomUUID()}.upload`;
+  inApi(`const fs = require('fs'); fs.writeFileSync('${orphan}', 'left behind'); fs.utimesSync('${orphan}', 0, 0)`);
+  const swept = await until('sweep', async () => inApi(`console.log(require('fs').existsSync('${orphan}'))`) === 'false', 60_000).catch(() => false);
+  check('the workers remove a stored file that nothing refers to', swept);
+
+  compose('up', '-d', '--no-build', '--no-recreate', '--scale', 'api=2', '--wait', 'api');
+  await sleep(11_000); // nginx looks the addresses up again every 10 s
+  const start = new Date().toISOString();
+  const tries = [];
+  for (let i = 0; i < 60; i++) tries.push((await call('POST', '/v1/auth/login', { email: `nobody${i}@${slug}.example`, password: 'not-the-password' }, { cookie: '' })).status);
+  const servedBy = ['cie-prod-api-1', 'cie-prod-api-2'].map((c) => docker('logs', '--since', start, c).split('\n').filter((l) => l.includes('/v1/auth/login')).length);
+  const passed = tries.filter((s) => s === 401).length;
+  check('two API containers share one sign-in limit', passed > 0 && passed <= 20 && tries.at(-1) === 429 && servedBy.every((n) => n > 0), `${passed} of 60 passed, served ${servedBy.join(' and ')}`);
+  compose('up', '-d', '--no-build', '--no-recreate', '--scale', 'api=1', '--wait', 'api');
+  await sleep(11_000);
 }
 
 const logs = compose('logs', '--no-color', 'api', 'worker', 'transcriber', 'web');
 check('logs hold no password, token or phone number', !logs.includes(password) && !logs.includes(token) && !/415-555/.test(logs));
 check('traces reach the collector', /Traces|spans/i.test(compose('logs', '--no-color', 'otel-collector')));
 check('the organization deletes itself and everything in it', (await call('POST', '/v1/organization/delete', { confirm: slug })).status === 204 && psql('cie', 'cie', `SELECT count(*) FROM organizations WHERE slug = '${slug}'`) === '0');
+await call('POST', '/v1/organization/delete', { confirm: otherSlug }, other);
 check('the session ended with it', (await call('GET', '/v1/me')).status === 401);
 console.log(failed ? `\n${failed} checks failed` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

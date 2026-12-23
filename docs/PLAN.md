@@ -94,6 +94,8 @@ company. All transcript data is synthetic.
 - [ ] **Human review of the evaluation labels** (needs people; prepared in `fixtures/gold/README.md`).
 - [ ] **Any real-model or real-transcription measurement** (needs approval and a budget).
 - [ ] **A public or cloud deployment** (needs authorisation).
+- [x] Release review of `525eaa7`: N401-N410 and P401-P414 reproduced and fixed, a third evaluation set with a blind
+      review tool, resumable model comparison, no known vulnerability in production dependencies.
 - [ ] Prisma 7 upgrade, single sign-on and a second factor, object storage for uploads, scheduled
       off-site backups, an outside security review.
 
@@ -104,7 +106,7 @@ company. All transcript data is synthetic.
 | 1 | Organization, User, Membership, Session, IngestionBatch, IngestionRejection, Conversation, TranscriptSegment, AgentRun, AgentTask |
 | 2 | TaxonomyVersion, Topic, TopicAssignment, Extraction, EvidenceSpan, LlmCall, EvaluationResult, OutboxEvent |
 | 3 | Insight, ActionProposal (approval recorded on the proposal), ActionExecution, MockTicket, AuditEvent, Feedback, ChatThread, ChatMessage, IngestionJob |
-| 4 | OrganizationLimits, OrganizationUsage, LlmReservation, Invitation, AudioJob |
+| 4 | OrganizationLimits, OrganizationUsage, LlmReservation, Invitation, AudioJob, DeletionMarker |
 
 Entities arrive with the milestone that uses them, so every table has code and tests behind it.
 `AgentRun` and `AgentTask` exist in milestone 1 because the durable state machine is part of the

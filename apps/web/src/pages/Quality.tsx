@@ -24,7 +24,7 @@ export function QualityPage() {
       <section className="card stack" aria-labelledby="sets-title">
         <h2 id="sets-title">Against labelled conversations</h2>
         <p className="small">
-          <span className="badge warn">Labels not reviewed by a person</span> The labels were drafted by an AI assistant. Rules and prompts were worked on with the development sets only; the held-out set is the fairer figure.
+          <span className="badge warn">Labels not reviewed by a person</span> The labels were drafted by an AI assistant. Rules and prompts were worked on with the development sets only; the held-out and for-review sets are the fairer figures.
         </p>
         <div className="table-wrap">
           <table>
@@ -48,7 +48,8 @@ export function QualityPage() {
                 <Row key={f} name={`${f[0]!.toUpperCase()}${f.slice(1)}: precision / recall / F1`} cell={(m) => `${pct(m.fields[f].precision)} / ${pct(m.fields[f].recall)} / ${pct(m.fields[f].f1)}`} />
               ))}
               <Row name="Says nothing when the call does not say" cell={(m) => pct(m.micro.abstentionAccuracy)} />
-              <Row name="Accepted but wrong" cell={(m) => `${pct(m.hallucinationRate.rate)} (${m.hallucinationRate.hallucinated} of ${m.hallucinationRate.accepted})`} />
+              <Row name="Accepted but wrong" cell={(m) => `${pct(m.wrongRate.rate)} (${m.wrongRate.wrong} of ${m.wrongRate.accepted})`} />
+              <Row name="Of those, not in the call at all" cell={(m) => String(m.hallucinationRate.hallucinated)} />
               <Row name="Quotes found in the transcript" cell={(m) => `${m.grounding.grounded} of ${m.grounding.spans}`} />
             </tbody>
           </table>

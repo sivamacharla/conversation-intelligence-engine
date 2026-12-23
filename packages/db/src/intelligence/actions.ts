@@ -4,6 +4,7 @@ import { actionProposalMachine, AppError, type ActionDetailDto, type ActionPropo
 import type { LlmProvider } from '@cie/providers';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from '../client';
+import { lockConversations } from '../deletion';
 import { intelligenceOverview, latestExtractions, queryLatest, readOnly, type AnalyticsFilter } from './analytics';
 
 export const ACTION_TOPIC = 'action.execute';
@@ -80,8 +81,12 @@ export async function generateInsights(prisma: PrismaClient, organizationId: str
     // Hashed, not cut to length: two long keys must not collapse into one.
     const dedupeKey = `${c.kind}:${createHash('sha256').update(JSON.stringify([c.key, from, to, minSupport, product, region, taxonomyVersionId])).digest('hex')}`;
     try {
-      await prisma.insight.create({
-        data: { organizationId, taxonomyVersionId: o.query.taxonomyVersionId, kind: c.kind, title: c.title.slice(0, 200), description: c.description.slice(0, 1_000), status: c.status, basis: c.basis, evidence, dedupeKey, createdByUserId: userId },
+      await prisma.$transaction(async (tx) => {
+        // Quotes of conversations deleted since they were read are left out (P403).
+        const alive = await lockConversations(tx, organizationId, evidence.map((e) => e.conversationId));
+        await tx.insight.create({
+          data: { organizationId, taxonomyVersionId: o.query.taxonomyVersionId, kind: c.kind, title: c.title.slice(0, 200), description: c.description.slice(0, 1_000), status: c.status, basis: c.basis, evidence: evidence.filter((e) => alive.has(e.conversationId)), dedupeKey, createdByUserId: userId },
+        });
       });
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;

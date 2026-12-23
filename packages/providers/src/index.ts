@@ -7,5 +7,5 @@ export { parseStructured, unwrapJson, validateStructured } from './json';
 export { DATA_END, DATA_START, extractData, MockProvider, type MockFault, type MockFaultRule, type MockHandler, type MockOptions } from './mock';
 export { OpenAIProvider, type OpenAIConfig } from './openai';
 export { withRetries, type RetryOptions } from './retry';
-export { estimateTokens, normalizeUsage, type ChatMessage, type GenerateRequest, type GenerateResult, type LlmProvider, type ProviderName, type Usage } from './types';
+export { estimateTokens, MAX_TOKENS_PER_CALL, normalizeUsage, reservationTokens, type ChatMessage, type GenerateRequest, type GenerateResult, type LlmProvider, type ProviderName, type Usage } from './types';
 export { allGates, mapModels, routeByPurpose, type RoutedProvider } from './routing';

@@ -6,8 +6,7 @@ export type DetectResult =
   | { ok: false; code: 'unsupported_media_type' | 'invalid_file'; message: string };
 
 const AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.m4a', '.flac', '.ogg', '.oga', '.opus', '.webm', '.mp4', '.aac', '.wma', '.amr']);
-const AUDIO_NOT_SUPPORTED =
-  'Audio upload is not supported yet (planned for milestone 4). Upload a .csv or .jsonl transcript file.';
+const AUDIO_NOT_SUPPORTED = 'This is a recording, not a transcript file. Upload WAV and MP3 recordings as recordings; transcripts are .csv or .jsonl files.';
 
 export function fileExtension(fileName: string | undefined | null): string | null {
   if (!fileName) return null;

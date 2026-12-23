@@ -1,6 +1,7 @@
 import { aggregate, EXTRACTION_VERSION, UNKNOWN_TOPIC, type AggregateRecord, type ConversationMeta, type ConversationView, type DiscoveryOutcome, type ExtractionRecord } from '@cie/agents';
 import { assertBudget, chargeFor, costOf, ProviderError, type BudgetGate, type LlmCallRecord, type PriceTable, reservationSize } from '@cie/providers';
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { lockConversations } from '../deletion';
 import { transitionRun } from '../transitions';
 import { RunConfig, TASK_TOPIC, type Stage } from './config';
 import { enqueueTasks, extractionSpecs, type TaskSpec } from './runs';
@@ -205,14 +206,16 @@ export async function finalizeIfDone(tx: Prisma.TransactionClient, organizationI
   }));
   const conversationMeta: ConversationMeta[] = meta.map((m) => ({ conversationId: m.id, startedAt: m.startedAt.toISOString(), product: m.product, region: m.region }));
   const summary = {
-    ...aggregate(records, conversationMeta, taxonomy?.topics.map((t) => ({ key: t.key, label: t.label, description: t.description })) ?? [], { population: config.conversationIds.length }),
-    failed: config.conversationIds.length - extractions.length,
+    ...aggregate(records, conversationMeta, taxonomy?.topics.map((t) => ({ key: t.key, label: t.label, description: t.description })) ?? [], { population: meta.length }),
+    failed: meta.length - extractions.length,
+    // Deleted since the run was created: no longer part of the question, and not a failure (P401).
+    deleted: config.conversationIds.length - meta.length,
   };
   const ok = bad.length === 0 && summary.failed === 0;
   await transitionRun(tx, { id: runId, organizationId }, ok ? 'succeeded' : 'failed', {
     summary: summary as unknown as Prisma.InputJsonValue,
     finishedAt: new Date(),
-    ...(ok ? {} : { errorCode: 'tasks_failed', errorMessage: `${bad.length} of ${tasks.length} tasks failed; ${summary.failed} of ${config.conversationIds.length} conversations have no extraction.` }),
+    ...(ok ? {} : { errorCode: 'tasks_failed', errorMessage: `${bad.length} of ${tasks.length} tasks failed; ${summary.failed} of ${meta.length} conversations have no extraction.` }),
   });
   return true;
 }
@@ -275,7 +278,7 @@ export function dbBudgetGate(
   run: { organizationId: string; runId: string; maxRequests: number; maxTokens: number; maxCostUsd?: number; prices?: PriceTable },
 ): BudgetGate {
   const prices = run.prices ?? {};
-  const micros = (usd: number | null) => (usd === null ? 0 : Math.ceil(usd * 1_000_000));
+  const micros = (usd: number | null) => (usd === null ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(usd * 1_000_000)));
   assertBudget({ maxRequests: run.maxRequests, maxInputTokens: run.maxTokens, maxOutputTokens: run.maxTokens, maxCostUsd: run.maxCostUsd });
   const maxCostMicros = run.maxCostUsd === undefined ? null : Math.floor(run.maxCostUsd * 1_000_000);
   return {
@@ -302,9 +305,11 @@ export function dbBudgetGate(
           const charged = chargeFor(usage, failure, worst);
           const tokens = charged.inputTokens + charged.outputTokens;
           const cost = micros(costOf(prices, settledModel, charged));
+          // A correction that cannot be written leaves the worst case in place, which is safe. Failing
+          // here would throw away an answer that was paid for, and the retry would pay again.
           await prisma.$executeRaw`
             UPDATE agent_runs SET llm_tokens = GREATEST(0, llm_tokens - ${held} + ${tokens}), llm_cost_micros = GREATEST(0, llm_cost_micros - ${heldCost} + ${cost})
-            WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid`;
+            WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid`.catch(() => undefined);
         },
         async release() {
           if (settled) return;
@@ -403,6 +408,7 @@ export async function writeDiscovery(tx: Prisma.TransactionClient, task: Claimed
     select: { id: true },
   });
   const proposed = new Map(outcome.topics.map((t) => [t.key, t]));
+  const alive = await lockConversations(tx, task.organizationId, outcome.topics.flatMap((t) => t.evidence.map((e) => e.conversationId)));
   await tx.topic.createMany({
     data: outcome.taxonomy.map((t) => ({
       organizationId: task.organizationId,
@@ -411,7 +417,7 @@ export async function writeDiscovery(tx: Prisma.TransactionClient, task: Claimed
       label: t.label,
       description: t.description,
       proposedEmerging: proposed.get(t.key)?.emerging ?? false,
-      evidence: proposed.get(t.key)?.evidence ?? [],
+      evidence: (proposed.get(t.key)?.evidence ?? []).filter((e) => alive.has(e.conversationId)),
     })),
   });
   return { taxonomyVersionId: taxonomy.id, next: extractionSpecs(task.config.conversationIds, taxonomy.id) };
@@ -422,13 +428,17 @@ export async function writeDiscovery(tx: Prisma.TransactionClient, task: Claimed
  * already have an extraction in this run (an earlier attempt) are skipped, so retries are
  * idempotent. Evidence segment IDs were checked against the conversation by the agent validators;
  * the composite foreign keys also keep every row inside the organization.
+ *
+ * Conversations deleted while the models worked are left out. Before, one deletion made the whole
+ * write fail on a foreign key, and the retry paid for every other conversation again (P401).
  */
 export async function writeExtractions(tx: Prisma.TransactionClient, task: ClaimedTask, taxonomyVersionId: string, records: ExtractionRecord[]): Promise<number> {
   if (records.length === 0) return 0;
   const existing = new Set(
     (await tx.extraction.findMany({ where: { organizationId: task.organizationId, runId: task.runId, conversationId: { in: records.map((r) => r.conversationId) } }, select: { conversationId: true } })).map((e) => e.conversationId),
   );
-  const fresh = records.filter((r) => !existing.has(r.conversationId));
+  const alive = await lockConversations(tx, task.organizationId, records.map((r) => r.conversationId));
+  const fresh = records.filter((r) => alive.has(r.conversationId) && !existing.has(r.conversationId));
   if (fresh.length === 0) return 0;
   const topics = new Map((await tx.topic.findMany({ where: { organizationId: task.organizationId, taxonomyVersionId }, select: { id: true, key: true } })).map((t) => [t.key, t.id]));
   const extractions: Prisma.ExtractionCreateManyInput[] = [];

@@ -96,6 +96,7 @@ model Organization {
   reservations  LlmReservation[]
   invitations   Invitation[]
   audioJobs     AudioJob[]
+  deletionMarkers DeletionMarker[]
 
   @@map("organizations")
 }
@@ -917,4 +918,18 @@ model AudioJob {
   @@index([organizationId, createdAt(sort: Desc)])
   @@index([conversationId])
   @@map("audio_jobs")
+}
+
+/// A conversation deleted on request or by retention, by the hash of its external id. Work received
+/// before the deletion must not store it again. Kept for 30 days.
+model DeletionMarker {
+  organizationId String   @map("organization_id") @db.Uuid
+  externalIdHash String   @map("external_id_hash") @db.Char(64)
+  deletedAt      DateTime @map("deleted_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, externalIdHash])
+  @@index([deletedAt])
+  @@map("deletion_markers")
 }

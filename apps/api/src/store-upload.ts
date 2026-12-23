@@ -11,6 +11,9 @@ import type { AppConfig } from './config';
 
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
+/** Disk full, not mounted, not writable and the like: the server's problem, not the file's. */
+const STORAGE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EEXIST', 'EIO', 'EBUSY', 'EMFILE', 'ENFILE']);
+
 export interface StoredUpload {
   path: string;
   fileName: string;
@@ -42,7 +45,6 @@ export async function storeUpload(request: FastifyRequest, reply: FastifyReply, 
   if (part.fieldname !== 'file') refuse(new AppError('invalid_file', 'Use a form field named "file".'));
   const name = part.filename.toLowerCase();
   if (!extensions.some((ext) => name.endsWith(ext))) refuse(new AppError('unsupported_media_type', `Accepted file types: ${extensions.join(', ')}.`));
-  await mkdir(config.ingestStorageDir, { recursive: true, mode: 0o700 });
   const path = join(config.ingestStorageDir, `${crypto.randomUUID()}.upload`);
   const hash = createHash('sha256');
   let bytes = 0;
@@ -61,6 +63,7 @@ export async function storeUpload(request: FastifyRequest, reply: FastifyReply, 
   };
   reply.raw.once('close', onClose);
   try {
+    await mkdir(config.ingestStorageDir, { recursive: true, mode: 0o700 });
     await pipeline(part.file, meter, createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal: abort.signal });
     if (bytes === 0) throw new AppError('invalid_file', 'The file is empty.');
     const file = await open(path, 'r');
@@ -74,8 +77,14 @@ export async function storeUpload(request: FastifyRequest, reply: FastifyReply, 
     for (const [key, value] of Object.entries(part.fields)) if (value && !Array.isArray(value) && value.type === 'field' && typeof value.value === 'string') Object.defineProperty(fields, key, { value: value.value, enumerable: true });
     return { path, fileName: part.filename, bytes, sha256: hash.digest('hex'), head, fields };
   } catch (error) {
-    await rm(path, { force: true });
+    await rm(path, { force: true }).catch(() => undefined);
     part.file.resume();
+    const code = (error as { code?: string }).code ?? '';
+    if (STORAGE_ERRORS.has(code)) {
+      // The code only: the message of a file system error contains the path.
+      request.log.error({ code }, 'upload storage failed');
+      throw new AppError('service_unavailable', 'The upload could not be stored. Try again later.');
+    }
     throw (error as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE' ? tooLarge() : error;
   } finally {
     reply.raw.off('close', onClose);

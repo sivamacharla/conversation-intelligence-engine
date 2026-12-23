@@ -1,5 +1,7 @@
 import { AppError } from '@cie/contracts';
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { withTxRetry } from './analysis/tx';
+import { markDeleted } from './deletion';
 
 export const REMOVED_ANSWER = 'This answer quoted conversations that have since been deleted, so it was removed.';
 const DAY = 86_400_000;
@@ -8,18 +10,40 @@ const HOUSEKEEPING_DAYS = 30;
 
 /**
  * Deletes conversations and everything derived from their text. Segments, extractions, topic
- * assignments and evidence go by foreign key; quotes that were copied into insights and stored chat
- * answers are removed here, in the same transaction, so no copy of the text survives.
+ * assignments and evidence go by foreign key. Everything copied elsewhere is removed here, in the
+ * same transaction: quotes in insights and stored chat answers, references in topics, what people
+ * wrote as feedback about any of these, and the external id in finished uploads.
+ *
+ * The conversations are locked first, so a copy that is being written right now is either committed
+ * before this looks for copies, or not written at all (see lockConversations).
  */
-export async function deleteConversations(tx: Prisma.TransactionClient, organizationId: string, ids: string[]): Promise<number> {
-  if (!ids.length) return 0;
-  await tx.$executeRaw`
+export async function deleteConversations(tx: Prisma.TransactionClient, organizationId: string, wanted: string[]): Promise<number> {
+  if (!wanted.length) return 0;
+  const locked = await tx.$queryRaw<Array<{ id: string; external_id: string }>>`SELECT id, external_id FROM conversations WHERE organization_id = ${organizationId}::uuid AND id = ANY(${wanted}::uuid[]) ORDER BY id FOR UPDATE`;
+  if (!locked.length) return 0;
+  const ids = locked.map((c) => c.id);
+  const externalIds = locked.map((c) => c.external_id);
+  const insights = await tx.$queryRaw<Array<{ id: string }>>`
     UPDATE insights SET evidence = (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) FROM jsonb_array_elements(evidence) e WHERE NOT (e->>'conversationId' = ANY(${ids}::text[])))
-    WHERE organization_id = ${organizationId}::uuid AND EXISTS (SELECT 1 FROM jsonb_array_elements(evidence) e WHERE e->>'conversationId' = ANY(${ids}::text[]))`;
+    WHERE organization_id = ${organizationId}::uuid AND EXISTS (SELECT 1 FROM jsonb_array_elements(evidence) e WHERE e->>'conversationId' = ANY(${ids}::text[])) RETURNING id`;
   await tx.$executeRaw`
+    UPDATE topics SET evidence = (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) FROM jsonb_array_elements(evidence) e WHERE NOT (e->>'conversationId' = ANY(${ids}::text[])))
+    WHERE organization_id = ${organizationId}::uuid AND EXISTS (SELECT 1 FROM jsonb_array_elements(evidence) e WHERE e->>'conversationId' = ANY(${ids}::text[]))`;
+  const answers = await tx.$queryRaw<Array<{ id: string }>>`
     UPDATE chat_messages SET content = ${REMOVED_ANSWER}, tool_results = NULL, statements = NULL, citations = '{}', flags = array_append(flags, 'source_deleted')
     WHERE organization_id = ${organizationId}::uuid AND jsonb_typeof(tool_results) = 'array'
-      AND EXISTS (SELECT 1 FROM jsonb_path_query(tool_results, '$[*].evidence[*].conversationId') c WHERE c #>> '{}' = ANY(${ids}::text[]))`;
+      AND EXISTS (SELECT 1 FROM jsonb_path_query(tool_results, '$[*].evidence[*].conversationId') c WHERE c #>> '{}' = ANY(${ids}::text[])) RETURNING id`;
+  // Corrections and notes are free text about what the customer said.
+  await tx.$executeRaw`
+    DELETE FROM feedback WHERE organization_id = ${organizationId}::uuid
+      AND ((target_type = 'extraction_field' AND target_id IN (SELECT id FROM extractions WHERE organization_id = ${organizationId}::uuid AND conversation_id = ANY(${ids}::uuid[])))
+        OR (target_type = 'topic_assignment' AND target_id IN (SELECT id FROM topic_assignments WHERE organization_id = ${organizationId}::uuid AND conversation_id = ANY(${ids}::uuid[]))))`;
+  // Feedback on something that stays keeps its verdict, for the quality figures, and loses its text.
+  const cleared = [...insights, ...answers].map((r) => r.id);
+  if (cleared.length) await tx.feedback.updateMany({ where: { organizationId, targetId: { in: cleared }, targetType: { in: ['insight', 'chat_message'] } }, data: { correctedValue: null, note: null } });
+  await tx.$executeRaw`UPDATE audio_jobs SET file_name = NULL, metadata = metadata - 'externalId' WHERE organization_id = ${organizationId}::uuid AND conversation_id = ANY(${ids}::uuid[])`;
+  await tx.ingestionRejection.updateMany({ where: { organizationId, externalId: { in: externalIds } }, data: { externalId: null } });
+  await markDeleted(tx, organizationId, externalIds);
   return (await tx.conversation.deleteMany({ where: { organizationId, id: { in: ids } } })).count;
 }
 
@@ -42,10 +66,10 @@ export async function applyRetention(prisma: PrismaClient, options: { now?: Date
     const cutoff = new Date(now.getTime() - org.retentionDays! * DAY);
     let removed = 0;
     for (;;) {
-      const n = await prisma.$transaction(async (tx) => {
+      const n = await withTxRetry(prisma, async (tx) => {
         const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM conversations WHERE organization_id = ${org.id}::uuid AND started_at < ${cutoff} ORDER BY started_at LIMIT ${batch} FOR UPDATE SKIP LOCKED`;
         return deleteConversations(tx, org.id, rows.map((r) => r.id));
-      }, { timeout: 30_000 });
+      });
       removed += n;
       if (n < batch) break;
     }
@@ -59,6 +83,7 @@ export async function applyRetention(prisma: PrismaClient, options: { now?: Date
   }
   const done = new Date(now.getTime() - HOUSEKEEPING_DAYS * DAY);
   out.housekeeping += (await prisma.outboxEvent.deleteMany({ where: { publishedAt: { lt: done } } })).count;
+  out.housekeeping += (await prisma.deletionMarker.deleteMany({ where: { deletedAt: { lt: done } } })).count;
   out.housekeeping += (await prisma.session.deleteMany({ where: { OR: [{ expiresAt: { lt: done } }, { revokedAt: { lt: done } }] } })).count;
   out.housekeeping += (await prisma.invitation.deleteMany({ where: { OR: [{ expiresAt: { lt: done } }, { acceptedAt: { lt: done } }] } })).count;
   return out;
@@ -66,7 +91,8 @@ export async function applyRetention(prisma: PrismaClient, options: { now?: Date
 
 /** Deletes one conversation on request (for example a data-subject request), audited without its content. */
 export async function deleteConversation(prisma: PrismaClient, organizationId: string, userId: string, conversationId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
+  // Retried: two deletions that clear the same insights or answers can lock those in opposite order.
+  await withTxRetry(prisma, async (tx) => {
     if ((await deleteConversations(tx, organizationId, [conversationId])) !== 1) throw new AppError('not_found', 'Conversation not found.');
     await tx.auditEvent.create({ data: { organizationId, actorType: 'user', actorId: userId, action: 'conversation_deleted', entityType: 'conversation', entityId: conversationId, details: {} } });
   });
@@ -107,11 +133,17 @@ export async function* exportOrganization(prisma: PrismaClient, organizationId: 
 /**
  * Deletes an organization and everything in it, permanently. The caller must repeat the
  * organization's slug. Accounts that belonged only to it are deleted too.
+ *
+ * The organization's row is locked first (P406). Every row that belongs to it needs a shared lock on
+ * that row when it is written, so nothing new can be added while this runs, and a second request
+ * waits and then finds nothing. A worker that already holds one of the rows can still make
+ * PostgreSQL stop one of the two; then this starts again from the beginning.
  */
 export async function deleteOrganization(prisma: PrismaClient, organizationId: string, confirmSlug: string): Promise<{ storagePaths: string[] }> {
-  return prisma.$transaction(
+  return withTxRetry(
+    prisma,
     async (tx) => {
-      const org = await tx.organization.findUnique({ where: { id: organizationId } });
+      const [org] = await tx.$queryRaw<Array<{ slug: string }>>`SELECT slug FROM organizations WHERE id = ${organizationId}::uuid FOR UPDATE`;
       if (!org) throw new AppError('not_found', 'Organization not found.');
       if (org.slug !== confirmSlug) throw new AppError('validation_failed', 'Type the organization\'s short name exactly to confirm.');
       const files = { where: { organizationId }, select: { storagePath: true } };
@@ -131,6 +163,6 @@ export async function deleteOrganization(prisma: PrismaClient, organizationId: s
       await tx.user.deleteMany({ where: { id: { in: members }, memberships: { none: {} } } });
       return { storagePaths };
     },
-    { timeout: 120_000 },
+    { timeoutMs: 120_000 },
   );
 }

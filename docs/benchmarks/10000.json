@@ -17,18 +17,18 @@
     "newIndexes": true
   },
   "ingestion": {
-    "ms": 17733,
+    "ms": 25272,
     "cpuPercentOfOneCore": 57,
-    "peakRssMb": 391,
+    "peakRssMb": 359,
     "megabytes": 8,
-    "conversationsPerSecond": 564,
-    "transactionsPerConversation": 0.01,
+    "conversationsPerSecond": 396,
+    "transactionsPerConversation": 0.02,
     "batchesOf5000": {
       "n": 2,
-      "p50": 7579,
-      "p95": 9414.3,
-      "p99": 9414.3,
-      "max": 9414.3
+      "p50": 8165.6,
+      "p95": 15886.2,
+      "p99": 15886.2,
+      "max": 15886.2
     },
     "stored": {
       "conversations": 9750,
@@ -37,101 +37,103 @@
     }
   },
   "analysis": {
-    "ms": 72046,
+    "ms": 88733,
     "cpuPercentOfOneCore": 2,
-    "peakRssMb": 387,
-    "conversationsPerSecond": 69.4,
-    "transactionsPerConversation": 5.2,
+    "peakRssMb": 345,
+    "conversationsAnalysed": 5000,
+    "conversationsStored": 9750,
+    "conversationsPerSecond": 56.3,
+    "transactionsPerConversation": 5.3,
     "workerCpuPercentOfOneCore": [
-      32,
-      31
+      35,
+      34
     ],
     "workerPeakRssMb": [
-      312,
-      322
+      243,
+      243
     ],
     "queueWaitMs": {
-      "p50": 25737,
-      "p95": 55510,
-      "p99": 58457
+      "p50": 36654,
+      "p95": 68910,
+      "p99": 72746
     },
     "taskMs": {
-      "p50": 1011,
-      "p95": 1605,
-      "p99": 1803
+      "p50": 1156,
+      "p95": 2066,
+      "p99": 4225
     },
     "failedTasks": 0
   },
   "recovery": {
     "leaseMs": 5000,
-    "interruptedTasks": 1,
-    "msFromKillToInterruptedTasksRedone": 7606,
-    "msFromKillToRunFinished": 16756,
+    "interruptedTasks": 2,
+    "msFromKillToInterruptedTasksRedone": 7546,
+    "msFromKillToRunFinished": 16484,
     "duplicateOrMissingExtractions": false
   },
   "queryLatencyMs": {
     "dashboard overview (90 days)": {
       "n": 100,
-      "p50": 75.7,
-      "p95": 89.2,
-      "p99": 110.5,
-      "max": 122.9
+      "p50": 76.1,
+      "p95": 103.3,
+      "p99": 112.2,
+      "max": 119.2
     },
     "chat: rates by product": {
       "n": 100,
-      "p50": 70.1,
-      "p95": 80.5,
-      "p99": 92.2,
-      "max": 105.1
+      "p50": 73.5,
+      "p95": 90.6,
+      "p99": 97.2,
+      "max": 105.7
     },
     "chat: evidence for a topic": {
       "n": 100,
-      "p50": 21.7,
-      "p95": 27.1,
-      "p99": 29.5,
-      "max": 31
+      "p50": 25.1,
+      "p95": 33.5,
+      "p99": 51.1,
+      "max": 53.2
     },
     "transcript search, common word": {
       "n": 100,
-      "p50": 12.8,
-      "p95": 14.5,
-      "p99": 16.7,
-      "max": 16.7
+      "p50": 15.5,
+      "p95": 21.1,
+      "p99": 45.4,
+      "max": 62
     },
     "transcript search, no match": {
       "n": 100,
-      "p50": 4.8,
-      "p95": 7.3,
-      "p99": 10.3,
-      "max": 12.2
+      "p50": 7.4,
+      "p95": 14.2,
+      "p99": 21.8,
+      "max": 25.2
     },
     "conversation list, first page": {
       "n": 100,
-      "p50": 1.6,
-      "p95": 2.4,
-      "p99": 4.7,
-      "max": 8.1
+      "p50": 2.1,
+      "p95": 3.1,
+      "p99": 5,
+      "max": 7
     },
     "conversation list with text filter": {
       "n": 100,
-      "p50": 3.9,
-      "p95": 5.3,
-      "p99": 6.2,
-      "max": 8.2
+      "p50": 5.1,
+      "p95": 6.2,
+      "p99": 8,
+      "max": 8.1
     },
     "conversation list, text without a match": {
       "n": 100,
       "p50": 1.6,
-      "p95": 2.7,
-      "p99": 3.5,
-      "max": 3.6
+      "p95": 2.8,
+      "p99": 3.7,
+      "max": 4.2
     },
     "one conversation": {
       "n": 100,
-      "p50": 2.4,
-      "p95": 3.4,
-      "p99": 3.7,
-      "max": 3.8
+      "p50": 2.5,
+      "p95": 4.6,
+      "p99": 5.9,
+      "max": 16.4
     }
   },
   "costPerConversation": {
@@ -143,92 +145,92 @@
   },
   "plans": {
     "dashboard cells": [
-      "GroupAggregate  (cost=4491.81..8561.60 rows=9748 width=186) (actual time=38.986..59.610 rows=1314 loops=1)",
+      "GroupAggregate  (cost=4510.81..8580.60 rows=9748 width=186) (actual time=37.376..55.669 rows=1314 loops=1)",
       "  Group Key: (COALESCE(t.key, '(not analysed)'::character varying)), s.product, s.region, s.week, t.label",
-      "  Buffers: shared hit=2157",
+      "  Buffers: shared hit=2176",
       "  CTE scope",
-      "    ->  Seq Scan on conversations c  (cost=0.00..1388.37 rows=9748 width=88) (actual time=0.012..3.339 rows=9750 loops=1)",
-      "          Filter: ((started_at >= '2026-09-07 12:24:18+00'::timestamp with time zone) AND (started_at < '2026-11-30 03:27:36.001+00'::timestamp with time zone) AND (organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid))",
+      "    ->  Seq Scan on conversations c  (cost=0.00..1388.37 rows=9748 width=88) (actual time=0.011..3.109 rows=9750 loops=1)",
+      "          Filter: ((started_at >= '2026-09-07 12:24:18+00'::timestamp with time zone) AND (started_at < '2026-11-30 03:27:36.001+00'::timestamp with time zone) AND (organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid))",
       "          Buffers: shared hit=1169",
-      "  ->  Sort  (cost=3103.44..3127.81 rows=9748 width=1303) (actual time=38.955..39.813 rows=9750 loops=1)",
+      "  ->  Sort  (cost=3122.44..3146.81 rows=9748 width=1303) (actual time=37.344..38.415 rows=9750 loops=1)",
       "        Sort Key: (COALESCE(t.key, '(not analysed)'::character varying)), s.product, s.region, s.week, t.label",
       "        Sort Method: quicksort  Memory: 6782kB",
-      "        Buffers: shared hit=2157",
-      "        ->  Hash Left Join  (cost=2078.63..2457.59 rows=9748 width=1303) (actual time=20.967..25.344 rows=9750 loops=1)",
+      "        Buffers: shared hit=2176",
+      "        ->  Hash Left Join  (cost=2097.63..2476.59 rows=9748 width=1303) (actual time=19.220..24.490 rows=9750 loops=1)",
       "              Hash Cond: (l.id = ta.extraction_id)",
-      "              Buffers: shared hit=2157",
-      "              ->  Hash Left Join  (cost=1801.15..2021.71 rows=9748 width=1235) (actual time=18.733..21.616 rows=9750 loops=1)",
+      "              Buffers: shared hit=2176",
+      "              ->  Hash Left Join  (cost=1802.15..2022.71 rows=9748 width=1235) (actual time=17.287..20.312 rows=9750 loops=1)",
       "                    Hash Cond: (s.id = l.conversation_id)",
-      "                    Buffers: shared hit=2046",
-      "                    ->  CTE Scan on scope s  (cost=0.00..194.96 rows=9748 width=88) (actual time=0.014..0.479 rows=9750 loops=1)",
+      "                    Buffers: shared hit=2047",
+      "                    ->  CTE Scan on scope s  (cost=0.00..194.96 rows=9748 width=88) (actual time=0.012..0.438 rows=9750 loops=1)",
       "                          Buffers: shared hit=2",
-      "                    ->  Hash  (cost=1738.65..1738.65 rows=5000 width=1179) (actual time=18.707..18.710 rows=5000 loops=1)",
+      "                    ->  Hash  (cost=1739.65..1739.65 rows=5000 width=1179) (actual time=17.264..17.269 rows=5000 loops=1)",
       "                          Buckets: 8192  Batches: 1  Memory Usage: 5885kB",
-      "                          Buffers: shared hit=2044",
-      "                          ->  Subquery Scan on l  (cost=1662.65..1738.65 rows=5000 width=1179) (actual time=13.744..15.998 rows=5000 loops=1)",
-      "                                Buffers: shared hit=2044",
-      "                                ->  Unique  (cost=1662.65..1688.65 rows=5000 width=1187) (actual time=13.743..15.579 rows=5000 loops=1)",
-      "                                      Buffers: shared hit=2044",
-      "                                      ->  Sort  (cost=1662.65..1675.65 rows=5200 width=1187) (actual time=13.742..14.398 rows=5200 loops=1)",
+      "                          Buffers: shared hit=2045",
+      "                          ->  Subquery Scan on l  (cost=1663.65..1739.65 rows=5000 width=1179) (actual time=12.892..14.972 rows=5000 loops=1)",
+      "                                Buffers: shared hit=2045",
+      "                                ->  Unique  (cost=1663.65..1689.65 rows=5000 width=1187) (actual time=12.891..14.629 rows=5000 loops=1)",
+      "                                      Buffers: shared hit=2045",
+      "                                      ->  Sort  (cost=1663.65..1676.65 rows=5200 width=1187) (actual time=12.889..13.546 rows=5200 loops=1)",
       "                                            Sort Key: e.conversation_id, e.created_at DESC, e.id DESC",
       "                                            Sort Method: quicksort  Memory: 6215kB",
-      "                                            Buffers: shared hit=2044",
-      "                                            ->  Hash Join  (cost=1020.00..1341.70 rows=5200 width=1187) (actual time=2.924..11.419 rows=5200 loops=1)",
+      "                                            Buffers: shared hit=2045",
+      "                                            ->  Hash Join  (cost=1021.00..1342.70 rows=5200 width=1187) (actual time=2.650..10.481 rows=5200 loops=1)",
       "                                                  Hash Cond: (s_1.id = e.conversation_id)",
-      "                                                  Buffers: shared hit=2044",
-      "                                                  ->  CTE Scan on scope s_1  (cost=0.00..194.96 rows=9748 width=16) (actual time=0.000..5.799 rows=9750 loops=1)",
+      "                                                  Buffers: shared hit=2045",
+      "                                                  ->  CTE Scan on scope s_1  (cost=0.00..194.96 rows=9748 width=16) (actual time=0.000..5.237 rows=9750 loops=1)",
       "                                                        Buffers: shared hit=1167",
-      "                                                  ->  Hash  (cost=955.00..955.00 rows=5200 width=1159) (actual time=2.804..2.805 rows=5200 loops=1)",
+      "                                                  ->  Hash  (cost=956.00..956.00 rows=5200 width=1159) (actual time=2.606..2.607 rows=5200 loops=1)",
       "                                                        Buckets: 8192  Batches: 1  Memory Usage: 6127kB",
-      "                                                        Buffers: shared hit=877",
-      "                                                        ->  Seq Scan on extractions e  (cost=0.00..955.00 rows=5200 width=1159) (actual time=0.006..1.556 rows=5200 loops=1)",
-      "                                                              Filter: ((organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid) AND (taxonomy_version_id = '5c9e66c8-93fc-4ecb-a5c9-ca45aca149bb'::uuid))",
-      "                                                              Buffers: shared hit=877",
-      "              ->  Hash  (cost=212.48..212.48 rows=5200 width=52) (actual time=2.203..2.205 rows=5200 loops=1)",
+      "                                                        Buffers: shared hit=878",
+      "                                                        ->  Seq Scan on extractions e  (cost=0.00..956.00 rows=5200 width=1159) (actual time=0.005..1.548 rows=5200 loops=1)",
+      "                                                              Filter: ((organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid) AND (taxonomy_version_id = '578c9533-51f6-4eec-84ff-1bcfe7f3c012'::uuid))",
+      "                                                              Buffers: shared hit=878",
+      "              ->  Hash  (cost=230.48..230.48 rows=5200 width=52) (actual time=1.901..1.903 rows=5200 loops=1)",
       "                    Buckets: 8192  Batches: 1  Memory Usage: 499kB",
-      "                    Buffers: shared hit=111",
-      "                    ->  Hash Left Join  (cost=2.28..212.48 rows=5200 width=52) (actual time=0.034..1.179 rows=5200 loops=1)",
+      "                    Buffers: shared hit=129",
+      "                    ->  Hash Left Join  (cost=2.28..230.48 rows=5200 width=52) (actual time=0.038..1.013 rows=5200 loops=1)",
       "                          Hash Cond: (ta.topic_id = t.id)",
-      "                          Buffers: shared hit=111",
-      "                          ->  Seq Scan on topic_assignments ta  (cost=0.00..191.29 rows=5200 width=41) (actual time=0.017..0.589 rows=5200 loops=1)",
-      "                                Filter: ((rank = 0) AND (organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid))",
+      "                          Buffers: shared hit=129",
+      "                          ->  Seq Scan on topic_assignments ta  (cost=0.00..209.29 rows=5200 width=41) (actual time=0.018..0.498 rows=5200 loops=1)",
+      "                                Filter: ((rank = 0) AND (organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid))",
       "                                Rows Removed by Filter: 286",
-      "                                Buffers: shared hit=109",
-      "                          ->  Hash  (cost=2.14..2.14 rows=11 width=43) (actual time=0.013..0.013 rows=11 loops=1)",
+      "                                Buffers: shared hit=127",
+      "                          ->  Hash  (cost=2.14..2.14 rows=11 width=43) (actual time=0.016..0.017 rows=11 loops=1)",
       "                                Buckets: 1024  Batches: 1  Memory Usage: 9kB",
       "                                Buffers: shared hit=2",
       "                                ->  Seq Scan on topics t  (cost=0.00..2.14 rows=11 width=43) (actual time=0.005..0.007 rows=11 loops=1)",
-      "                                      Filter: (organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid)",
+      "                                      Filter: (organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid)",
       "                                      Buffers: shared hit=2",
       "Planning:",
       "  Buffers: shared hit=8",
-      "Planning Time: 0.639 ms",
-      "Execution Time: 60.391 ms"
+      "Planning Time: 0.600 ms",
+      "Execution Time: 56.436 ms"
     ],
     "transcript search": [
-      "Limit  (cost=59.48..59.49 rows=2 width=36) (actual time=0.016..0.017 rows=0 loops=1)",
+      "Limit  (cost=59.48..59.49 rows=2 width=36) (actual time=0.017..0.017 rows=0 loops=1)",
       "  Buffers: shared hit=9",
-      "  ->  Unique  (cost=59.48..59.49 rows=2 width=36) (actual time=0.015..0.016 rows=0 loops=1)",
+      "  ->  Unique  (cost=59.48..59.49 rows=2 width=36) (actual time=0.016..0.017 rows=0 loops=1)",
       "        Buffers: shared hit=9",
-      "        ->  Sort  (cost=59.48..59.48 rows=2 width=36) (actual time=0.015..0.016 rows=0 loops=1)",
+      "        ->  Sort  (cost=59.48..59.48 rows=2 width=36) (actual time=0.016..0.016 rows=0 loops=1)",
       "              Sort Key: ts.conversation_id, ts.segment_index",
       "              Sort Method: quicksort  Memory: 25kB",
       "              Buffers: shared hit=9",
-      "              ->  Nested Loop  (cost=43.29..59.47 rows=2 width=36) (actual time=0.012..0.012 rows=0 loops=1)",
+      "              ->  Nested Loop  (cost=43.30..59.47 rows=2 width=36) (actual time=0.013..0.013 rows=0 loops=1)",
       "                    Buffers: shared hit=9",
-      "                    ->  Bitmap Heap Scan on transcript_segments ts  (cost=43.01..50.86 rows=2 width=36) (actual time=0.011..0.012 rows=0 loops=1)",
+      "                    ->  Bitmap Heap Scan on transcript_segments ts  (cost=43.01..50.86 rows=2 width=36) (actual time=0.012..0.013 rows=0 loops=1)",
       "                          Recheck Cond: (text ~~* '%zzqqxx%'::text)",
-      "                          Filter: (organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid)",
+      "                          Filter: (organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid)",
       "                          Buffers: shared hit=9",
-      "                          ->  Bitmap Index Scan on transcript_segments_text_trgm_idx  (cost=0.00..43.01 rows=2 width=0) (actual time=0.009..0.009 rows=0 loops=1)",
+      "                          ->  Bitmap Index Scan on transcript_segments_text_trgm_idx  (cost=0.00..43.01 rows=2 width=0) (actual time=0.010..0.010 rows=0 loops=1)",
       "                                Index Cond: (text ~~* '%zzqqxx%'::text)",
       "                                Buffers: shared hit=9",
       "                    ->  Index Only Scan using conversations_id_organization_id_key on conversations c  (cost=0.29..4.30 rows=1 width=16) (never executed)",
-      "                          Index Cond: ((id = ts.conversation_id) AND (organization_id = '4729ab15-ba52-4b67-a304-c44602dcf0a0'::uuid))",
+      "                          Index Cond: ((id = ts.conversation_id) AND (organization_id = 'f4e4a8d1-ae2b-40c7-b9c4-a3fe9bb54382'::uuid))",
       "                          Heap Fetches: 0",
       "Planning:",
       "  Buffers: shared hit=15",
-      "Planning Time: 0.371 ms",
+      "Planning Time: 0.360 ms",
       "Execution Time: 0.034 ms"
     ]
   }

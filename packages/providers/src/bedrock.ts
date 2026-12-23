@@ -2,7 +2,7 @@ import { BedrockRuntimeClient, ConverseCommand, type ConverseCommandOutput } fro
 import { z } from 'zod';
 import { ProviderError, type ProviderErrorKind } from './errors';
 import { abortKind, timeoutSignal, validateStructured } from './json';
-import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
+import { normalizeUsage, reservationTokens, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
 
 export interface BedrockConfig {
   region: string;
@@ -66,17 +66,22 @@ export class BedrockProvider implements LlmProvider {
       const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
       throw new ProviderError(SDK_ERRORS[name] ?? (status && status >= 500 ? 'unavailable' : 'network'), { provider: 'bedrock', status });
     }
-    if (response.stopReason === 'max_tokens') throw new ProviderError('invalid_output', { provider: 'bedrock', issues: ['output truncated'] });
+    // Missing or malformed counts become a conservative estimate (E05). The request was processed:
+    // failures from here on carry its usage, so the budget charges what it used.
+    const usage = normalizeUsage(response.usage ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, estimated: false } : null, { inputTokens: reservationTokens(request), outputTokens: request.maxOutputTokens });
+    if (response.stopReason === 'max_tokens') throw new ProviderError('invalid_output', { provider: 'bedrock', issues: ['output truncated'], usage });
     const toolUse = response.output?.message?.content?.find((c) => c.toolUse)?.toolUse;
-    if (!toolUse) throw new ProviderError('invalid_output', { provider: 'bedrock', issues: ['no structured output'] });
-    const output = validateStructured(toolUse.input, request.schema, 'bedrock');
+    if (!toolUse) throw new ProviderError('invalid_output', { provider: 'bedrock', issues: ['no structured output'], usage });
+    let output: T;
+    try {
+      output = validateStructured(toolUse.input, request.schema, 'bedrock');
+    } catch (error) {
+      if (error instanceof ProviderError) throw new ProviderError(error.kind, { ...error.details, usage });
+      throw error;
+    }
     return {
       output,
-      // Missing or malformed counts become a conservative estimate (E05).
-      usage: normalizeUsage(response.usage ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, estimated: false } : null, {
-        inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')),
-        outputTokens: request.maxOutputTokens,
-      }),
+      usage,
       provider: 'bedrock',
       model: this.model,
       latencyMs: Math.round(performance.now() - started),

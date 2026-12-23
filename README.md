@@ -72,7 +72,8 @@ What is real today is listed in [docs/STATUS.md](docs/STATUS.md), with the comma
 - **Recordings.** WAV and MP3 through a transcription interface: a marked mock by default, a paid
   adapter only when switched on.
 - **Accounts and data rights.** Invitations, roles, account locking, audit trail, retention, export, and
-  deletion that also removes quotes from old answers.
+  deletion that also removes quotes from old answers, holds while other work is running, and cannot be undone
+  by an upload that started earlier.
 - **Seeded synthetic data.** A deterministic generator produces 100/1,000/10,000-row datasets with
   ground-truth labels and planted edge cases (prompt injection, noise, multilingual text, duplicates,
   invalid rows, and a planted billing trend).
@@ -83,11 +84,13 @@ What is real today is listed in [docs/STATUS.md](docs/STATUS.md), with the comma
 | --- | --- |
 | Unsupported statements accepted in chat answers | 0 of 48 |
 | Extracted quotes that exist in the transcript | 100% on every set |
-| All labels right, development / held-out cases | 35.6% / 7.1% |
-| Topic right, development / held-out cases | 80.8% / 35.7% |
+| All labels right, development / held-out / for review | 35.6% / 7.1% / 8.3% |
+| Topic right | 80.8% / 35.7% / 41.7% |
+| Accepted values that are wrong | 6.2% / 10.6% / 31.8% |
 
-The last two rows are the keyword rules, and the gap is the point of a held-out set: the rules do not
-generalise, while the safety properties do. Details: [evaluation](docs/evaluation/RESULTS.md),
+The last three rows are the keyword rules, and the gap is the point of a held-out set: the rules do not
+generalise, while the first two properties hold everywhere. They say nothing about a language model; none has been
+measured. Details: [evaluation](docs/evaluation/RESULTS.md),
 [benchmarks](docs/BENCHMARKS.md).
 
 ## Run it locally
@@ -130,6 +133,8 @@ pnpm eval:check           # mock evaluation on synthetic data; fails on broken i
 pnpm eval:gold            # 73-case development set (mock provider); labels not human-reviewed
 pnpm eval:heldout         # 42 held-out cases, never used for tuning
 pnpm eval:report          # all sets, written to docs/evaluation
+pnpm eval:review sheet    # blind sheets for two people to label the review set (fixtures/gold/README.md)
+pnpm eval:models          # compare real models; prints the possible cost and stops unless a limit is approved
 pnpm benchmark:mock --size 1000      # throughput, latency, memory and recovery on synthetic data
 pnpm --filter @cie/agents mutation   # Stryker mutation testing of the agent validators and loop
 pnpm build
@@ -152,7 +157,7 @@ Property and fuzz tests run with `pnpm test`; `CIE_FUZZ_RUNS=3000` runs more cas
 | `packages/ingestion` | Format detection, streaming parsers, normalisation, segmentation, redaction |
 | `packages/db` | Prisma schema, SQL migrations, tenant-scoped queries, ingestion sink, seed |
 | `packages/observability` | pino logger with credential redaction and PII scrubbing, trace context helpers, opt-in OpenTelemetry SDK setup, request metrics |
-| `packages/evals` | Seeded synthetic dataset generator, mock evaluation, development, held-out and statement sets, model comparison with a spending cap |
+| `packages/evals` | Seeded synthetic dataset generator, mock evaluation, development, held-out, review and statement sets, blind review tool, model comparison with a spending cap |
 | `infra/`, `scripts/` | Production images and configuration; backup, restore and smoke test |
 | `fixtures/` | Committed synthetic smoke dataset and the gold evaluation set (see [fixtures/README.md](fixtures/README.md), [fixtures/gold/README.md](fixtures/gold/README.md)) |
 | `docs/` | Everything below |

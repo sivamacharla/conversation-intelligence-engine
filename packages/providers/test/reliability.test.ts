@@ -24,9 +24,10 @@ describe('charging policy for finished requests', () => {
     expect(chargeFor({ inputTokens: -1, outputTokens: 4, estimated: false }, { kind: 'invalid_output' }, worst)).toEqual({ inputTokens: 50, outputTokens: 4, estimated: true });
   });
 
-  it('refusals and error responses cost nothing; no answer at all costs the worst case', () => {
+  // Until the release review a server error cost nothing. It is now charged at the worst case (N408).
+  it('refusals cost nothing; a server error or no answer at all costs the worst case', () => {
     for (const kind of ['rate_limited', 'auth', 'invalid_request', 'model_unavailable', 'context_too_large'] as const) expect(chargeFor(null, { kind }, worst)).toMatchObject({ inputTokens: 0, outputTokens: 0 });
-    expect(chargeFor(null, { kind: 'unavailable', status: 503 }, worst)).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+    expect(chargeFor(null, { kind: 'unavailable', status: 503 }, worst)).toEqual({ ...worst, estimated: true });
     for (const kind of ['timeout', 'network', 'aborted', 'unavailable'] as const) expect(chargeFor(null, { kind }, worst)).toEqual({ ...worst, estimated: true });
   });
 

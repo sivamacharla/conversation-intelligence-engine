@@ -24,6 +24,9 @@ export interface StratumReport {
  * choice is a seeded shuffle.
  */
 export function stratifiedSample<T>(items: readonly T[], size: number, stratum: (item: T) => string, seed: number): { sample: T[]; strata: StratumReport[] } {
+  // NaN gave an empty sample reported as NaN items, and 2.5 gave three (N410).
+  if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('the sample size must be a whole number, zero or more');
+  if (!Number.isFinite(seed)) throw new RangeError('the seed must be a number');
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const key = stratum(item);

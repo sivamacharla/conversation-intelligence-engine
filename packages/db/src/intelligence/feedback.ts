@@ -2,9 +2,10 @@ import { sanitizeFreeText } from '@cie/agents';
 import { AppError, wilson, type FeedbackBody, type FeedbackDto, type FeedbackSummaryDto } from '@cie/contracts';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { RunConfig } from '../analysis/config';
+import { lockConversations } from '../deletion';
 
 /** What produced the target output, recorded with the feedback for comparison across versions. */
-async function producedBy(prisma: PrismaClient, organizationId: string, userId: string, body: FeedbackBody): Promise<{ promptVersion: string | null; provider: string | null; model: string | null }> {
+async function producedBy(prisma: Prisma.TransactionClient, organizationId: string, userId: string, body: FeedbackBody): Promise<{ promptVersion: string | null; provider: string | null; model: string | null }> {
   if (body.targetType === 'extraction_field' || body.targetType === 'topic_assignment') {
     const extraction =
       body.targetType === 'extraction_field'
@@ -44,6 +45,18 @@ const toDto = (f: { id: string; targetType: string; targetId: string; field: str
  * people reviewing prompt and model versions.
  */
 export async function submitFeedback(prisma: PrismaClient, organizationId: string, userId: string, body: FeedbackBody): Promise<FeedbackDto> {
+  return prisma.$transaction((tx) => storeFeedback(tx, organizationId, userId, body));
+}
+
+/** The target stays locked until the feedback is stored, so a deletion happening now either waits and clears it, or is seen here (P404). */
+async function storeFeedback(prisma: Prisma.TransactionClient, organizationId: string, userId: string, body: FeedbackBody): Promise<FeedbackDto> {
+  if (body.targetType === 'chat_message') await prisma.$executeRaw`SELECT 1 FROM chat_messages WHERE id = ${body.targetId}::uuid AND organization_id = ${organizationId}::uuid FOR SHARE`;
+  else if (body.targetType === 'insight') await prisma.$executeRaw`SELECT 1 FROM insights WHERE id = ${body.targetId}::uuid AND organization_id = ${organizationId}::uuid FOR SHARE`;
+  else {
+    const where = { id: body.targetId, organizationId };
+    const target = body.targetType === 'extraction_field' ? await prisma.extraction.findFirst({ where, select: { conversationId: true } }) : await prisma.topicAssignment.findFirst({ where, select: { conversationId: true } });
+    if (target) await lockConversations(prisma, organizationId, [target.conversationId]);
+  }
   const origin = await producedBy(prisma, organizationId, userId, body);
   const data = {
     verdict: body.verdict,

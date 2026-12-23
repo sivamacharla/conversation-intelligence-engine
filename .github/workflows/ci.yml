@@ -67,7 +67,7 @@ jobs:
       - name: Gold evaluation (mock; safety invariants gated, accuracy reported)
         id: gold
         if: always() && steps.eval.outcome != 'skipped'
-        run: pnpm eval:gold && pnpm eval:heldout
+        run: pnpm eval:gold && pnpm eval:heldout && pnpm eval:gold --set review-v1
       - name: Keep the evaluation report
         # Also when the eval fails, but not when an earlier step failed and it never ran.
         if: always() && steps.eval.outcome != 'skipped'
@@ -94,10 +94,8 @@ jobs:
           path: apps/web/test-results/
           retention-days: 7
           if-no-files-found: ignore
-      - name: Dependency audit (report only)
-        # Two advisories come from the Prisma CLI's config loader (developer tooling, not the request
-        # path) and need the Prisma 7 upgrade; see docs/SECURITY.md. Reported, not blocking.
-        continue-on-error: true
+      - name: Dependency audit (production dependencies)
+        # Blocking since the last known advisories were cleared; see docs/SECURITY.md.
         run: pnpm audit:deps
 
   # Builds the production images and runs the whole stack once: HTTPS, invitation, uploads, analysis,

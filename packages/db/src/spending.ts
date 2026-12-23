@@ -5,7 +5,8 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 /** A reservation nobody settled within this time belongs to a process that died. Longer than any call with its retries. */
 export const RESERVATION_TTL_MS = 15 * 60_000;
 const MICROS = 1_000_000;
-const up = (usd: number) => BigInt(Math.ceil(usd * MICROS));
+/** Rounded up. An amount too large for the counters is held at their limit, which is above every spending limit. */
+const up = (usd: number) => BigInt(Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(usd * MICROS)));
 
 export interface SpendingLimits {
   dailyCostUsd: number;
@@ -124,12 +125,16 @@ class LimitReached extends Error {}
 /**
  * held → settled, released or expired, exactly once: the status change and the correction of the day
  * and month rows are one transaction, and only the call that changes the status makes the correction.
+ *
+ * An expired reservation was charged at its worst case because its process seemed dead. If the call
+ * finishes after all (a transcription may take longer than the expiry time), what it reports is
+ * better than the assumption, so expired → settled or released corrects it, also once (P411).
  */
 async function close(prisma: PrismaClient, id: string, status: 'settled' | 'released' | 'expired', charge: { tokens: bigint; cost: bigint; requests: 0 | 1 }): Promise<boolean> {
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     const [r] = await tx.$queryRaw<Array<{ organization_id: string; held_tokens: bigint; held_cost_micros: bigint; day: Date }>>`
       UPDATE llm_reservations SET status = ${status}, charged_tokens = ${charge.tokens}, charged_cost_micros = ${charge.cost}, settled_at = now()
-      WHERE id = ${id}::uuid AND status = 'held' RETURNING organization_id, held_tokens, held_cost_micros, day`;
+      WHERE id = ${id}::uuid AND status = ANY(${status === 'expired' ? ['held'] : ['held', 'expired']}::text[]) RETURNING organization_id, held_tokens, held_cost_micros, day`;
     if (!r) return false;
     const day = r.day.toISOString().slice(0, 10);
     // The period the call was reserved in is charged, even if midnight has passed. Same row order as hold().

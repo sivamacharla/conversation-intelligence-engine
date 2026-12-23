@@ -86,7 +86,7 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | GET | `/v1/audit` | `audit:read` (admin) | Audit trail, newest first, keyset pages |
 | GET, POST | `/v1/organization/retention` | `data:manage` (admin) | `{ days }`: 1-3650, or `null` to keep conversations |
 | GET | `/v1/organization/export` | `data:manage` | Everything the organization stored, as streamed JSON lines |
-| POST | `/v1/conversations/:id/delete` | `data:manage` | Deletes a conversation and every quote taken from it (`204`) |
+| POST | `/v1/conversations/:id/delete` | `data:manage` | Deletes a conversation and everything taken from it: quotes, stored answers that used it, and feedback about it (`204`). An upload or recording received earlier cannot bring it back |
 | POST | `/v1/organization/delete` | `data:manage` | `{ confirm: "<short name>" }` deletes the organization and all its data (`204`). Not in demo mode |
 | GET | `/v1/ops/metrics` | `analysis:admin` | Measured LLM calls, tokens, cost and latency; task throughput and retries; queue depth; this process's request latency. `window` = `1h`, `24h` (default) or `7d` |
 
@@ -189,7 +189,8 @@ job; the worker ingests it with the normal ingestion service and removes the fil
 - The uploader's role is re-checked in every write transaction: if their access is removed before
   the worker runs, the job fails with `authorization_revoked` and nothing is written.
 - File problems (`invalid_file`, too large, wrong type) fail at once; infrastructure errors are
-  retried (3 attempts in all). A worker that dies mid-job is detected by its stopped heartbeat and
+  retried (3 attempts in all). While the storage itself cannot be reached the job waits, for up to an hour,
+  with `storage_unavailable`; that does not use up its attempts. A worker that dies mid-job is detected by its stopped heartbeat and
   the job is queued again; the batch is idempotent on the job id, so it is never ingested twice.
 - The stored path is never returned. The API and worker must share the storage directory
   (`INGEST_STORAGE_DIR`, default the OS temp directory); see SECURITY.md.
@@ -199,9 +200,13 @@ job; the worker ingests it with the normal ingestion service and removes the fil
 `POST /v1/audio/jobs` takes `multipart/form-data` with the text fields `startedAt` (ISO time with
 offset, required), `product`, `region`, `team` and `externalId` (optional) **before** the field `file`.
 
-- WAV (PCM) or MP3, up to `AUDIO_MAX_UPLOAD_BYTES` (50 MB). The content must match the extension; it is
-  checked before anything is stored: `415` for another format, `422` for damaged, empty, too short or
-  too long recordings.
+- WAV (PCM) or MP3, up to `AUDIO_MAX_UPLOAD_BYTES` (50 MB). The first bytes decide the format: `415` for
+  another one, or one that does not match the extension. The worker checks the whole file before it is
+  transcribed or paid for; a damaged, empty, too short or too long recording ends as `failed` with the
+  reason in `errorCode`. Damaged includes a header that contradicts itself or the file: a RIFF length that is
+  not the file's, a byte rate that does not follow from the sample rate, and a WAV sample or MP3 frame
+  that is cut off at the end.
+- Up to 20,000 turns are stored. A larger answer of the transcription service, or one over 32 MB, is refused.
 - The same recording again returns the existing job (`200`, `"duplicate": true`), so it is transcribed
   and paid for once, unless it failed or was cancelled. At most 5 jobs wait per organization (`429`).
 - A worker transcribes it, masks personal data in the text, and stores an ordinary conversation whose
@@ -315,7 +320,7 @@ Every error has the same shape:
 | `validation_failed`, `invalid_file` | 422 |
 | `rate_limited` | 429 |
 | `internal_error` | 500 |
-| `service_unavailable`, `ingestion_interrupted` | 503 |
+| `service_unavailable` (also when an upload cannot be stored), `ingestion_interrupted` | 503 |
 
 Each response carries an `x-request-id` header. A caller-supplied `x-request-id` is echoed only
 if it matches `[A-Za-z0-9._:-]{8,64}`.
@@ -341,4 +346,5 @@ See [fixtures/README.md](../fixtures/README.md#input-schema).
 - `too_many_segments`
 - `duplicate_in_batch_conflict`
 - `external_id_conflict`
+- `conversation_deleted`: it was deleted after this upload was received (the ID is not repeated)
 - `row_limit_exceeded`

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Instant } from './common';
+import { ALPHA, compareRates, wilson, type RateEstimate } from './stats';
 
 /**
  * Facts are the only source of numbers in a chat answer. A tool returns them from exact SQL counts;
@@ -33,7 +34,11 @@ export const FACT_DIMENSIONS = ['overall', 'product', 'region', 'topic'] as cons
 export const FactWindow = z.object({ from: Instant, to: Instant });
 export type FactWindow = z.infer<typeof FactWindow>;
 
-export const Fact = z.object({
+/** Numbers read back from JSON match the ones computed here to the last digit; this only allows for rounding. */
+const EPSILON = 1e-9;
+const same = (a: number | null, b: number | null) => (a === null || b === null ? a === b : Math.abs(a - b) <= EPSILON);
+
+const FactShape = z.object({
   /** Unique within its tool result, e.g. "f3". Cited as part of the result. */
   id: z.string().regex(/^f\d{1,3}$/),
   kind: z.literal('rate'),
@@ -50,23 +55,53 @@ export const Fact = z.object({
   /** The denominator reaches the minimum support. Below it the rate is not stated, compared or ranked. */
   sufficient: z.boolean(),
 });
+
+/**
+ * A rate and everything that must follow from its two counts (N409). The percentage and the interval
+ * are recomputed: a fact whose parts contradict each other is not a fact, wherever it came from.
+ */
+export const Fact = FactShape.superRefine((f, ctx) => {
+  const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+  if (f.numerator > f.denominator) return issue('numerator', 'is larger than the denominator');
+  const r = wilson(f.numerator, f.denominator);
+  if (!same(f.value, r.rate)) issue('value', 'is not numerator over denominator');
+  if (!same(f.low, r.low) || !same(f.high, r.high)) issue('low', 'the interval does not belong to these counts');
+  if (f.sufficient && f.denominator === 0) issue('sufficient', 'an empty group cannot have enough data');
+  if (Date.parse(f.window.from) >= Date.parse(f.window.to)) issue('window', 'ends before it starts');
+});
 export type Fact = z.infer<typeof Fact>;
 
+const estimateOf = (f: Fact): RateEstimate => ({ numerator: f.numerator, denominator: f.denominator, rate: f.value, low: f.low, high: f.high, sufficient: f.sufficient });
+
 /** A topic's share now against the previous window, already tested (Holm-corrected across all topics compared). */
-export const TrendFact = z.object({
-  id: z.string().regex(/^t\d{1,3}$/),
-  current: Fact,
-  previous: Fact,
-  difference: z.number().min(-1).max(1).nullable(),
-  low: z.number().nullable(),
-  high: z.number().nullable(),
-  adjustedPValue: z.number().min(0).max(1).nullable(),
-  verdict: z.enum(['rising', 'falling', 'stable', 'insufficient_data']),
-});
+export const TrendFact = z
+  .object({
+    id: z.string().regex(/^t\d{1,3}$/),
+    current: Fact,
+    previous: Fact,
+    difference: z.number().min(-1).max(1).nullable(),
+    low: z.number().nullable(),
+    high: z.number().nullable(),
+    adjustedPValue: z.number().min(0).max(1).nullable(),
+    verdict: z.enum(['rising', 'falling', 'stable', 'insufficient_data']),
+  })
+  .superRefine((t, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    const { current: now, previous: before } = t;
+    if (now.metric !== before.metric || now.subject.dimension !== before.subject.dimension || now.subject.key !== before.subject.key) issue('previous', 'is about something else');
+    if (Date.parse(before.window.to) > Date.parse(now.window.from)) issue('previous', 'is not the earlier period');
+    const d = compareRates(estimateOf(now), estimateOf(before));
+    if (!same(t.difference, d.difference) || !same(t.low, d.low) || !same(t.high, d.high)) issue('difference', 'is not the difference between the two facts');
+    if (t.verdict === 'insufficient_data') return;
+    if (!now.sufficient || !before.sufficient) issue('verdict', 'needs enough data in both periods');
+    if (t.verdict === 'stable') return;
+    const up = t.verdict === 'rising';
+    if (t.difference === null || (up ? t.difference <= 0 : t.difference >= 0) || t.low === null || t.high === null || (up ? t.low <= 0 : t.high >= 0) || t.adjustedPValue === null || t.adjustedPValue >= ALPHA) issue('verdict', 'is not supported by the difference and its test');
+  });
 export type TrendFact = z.infer<typeof TrendFact>;
 
 /** What a tool looked at: the period, how many conversations were uploaded in it and how many were analysed. */
-export const ResultScope = z.object({ window: FactWindow, uploaded: z.number().int().nonnegative(), analysed: z.number().int().nonnegative() });
+export const ResultScope = z.object({ window: FactWindow, uploaded: z.number().int().nonnegative(), analysed: z.number().int().nonnegative() }).refine((s) => s.analysed <= s.uploaded, { path: ['analysed'], message: 'more analysed than uploaded' });
 export type ResultScope = z.infer<typeof ResultScope>;
 
 export const LIMITATIONS = {
@@ -75,6 +110,14 @@ export const LIMITATIONS = {
   not_in_data: 'The available data does not answer this part of the question.',
 } as const;
 export type Limitation = keyof typeof LIMITATIONS;
+
+/**
+ * How complete a result's list of groups is (P412). A list that was cut can still name an extreme
+ * if the cut kept that end: `orders` says which ends it kept, `groups` how many groups with enough
+ * data were compared to find them. Absent: every group is listed.
+ */
+export const Ranking = z.object({ groups: z.number().int().nonnegative(), orders: z.array(z.enum(['highest', 'lowest'])) });
+export type Ranking = z.infer<typeof Ranking>;
 
 const ResultId = z.string().regex(/^r\d{1,2}$/);
 const FactId = z.string().regex(/^f\d{1,3}$/);

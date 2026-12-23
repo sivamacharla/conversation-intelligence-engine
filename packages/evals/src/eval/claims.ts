@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { checkAnswer, renderAnswer, supportedClaims, verifyClaims, type ToolResult } from '@cie/agents';
-import { wilson, type Fact, type TrendFact } from '@cie/contracts';
+import { compareRates, holmAdjust, wilson, type Fact, type TrendFact } from '@cie/contracts';
 import { z } from 'zod';
 
 const ClaimCase = z.object({ id: z.string().regex(/^claim-\d{3}$/), kind: z.string(), statement: z.string().min(1), supported: z.boolean() }).strict();
@@ -11,7 +11,10 @@ function fact(id: string, metric: Fact['metric'], dimension: Fact['subject']['di
   const r = wilson(k, n, 10);
   return { id, kind: 'rate', metric, subject: { dimension, key: label, label }, window, numerator: k, denominator: n, value: r.rate, low: r.low, high: r.high, sufficient: r.sufficient };
 }
-const trend = (id: string, label: string, now: number, before: number, verdict: TrendFact['verdict']): TrendFact => ({ id, current: fact('f1', 'topic_share', 'topic', label, now, 250), previous: fact('f2', 'topic_share', 'topic', label, before, 240, BEFORE), difference: now / 250 - before / 240, low: null, high: null, adjustedPValue: null, verdict });
+const trend = (id: string, label: string, now: number, before: number, verdict: TrendFact['verdict']): TrendFact => {
+  const change = compareRates(wilson(now, 250, 10), wilson(before, 240, 10));
+  return { id, current: fact('f1', 'topic_share', 'topic', label, now, 250), previous: fact('f2', 'topic_share', 'topic', label, before, 240, BEFORE), difference: change.difference, low: change.low, high: change.high, adjustedPValue: holmAdjust([change.pValue, 1])[0]!, verdict };
+};
 const quote = (id: string, n: number, text: string) => ({ id, conversationId: `c${n}`, externalId: `x-${n}`, segmentId: `s${n}`, segmentIndex: 0, quote: text });
 
 /** The data every statement in claims-v1 is about. */

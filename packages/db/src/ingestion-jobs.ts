@@ -1,23 +1,15 @@
-import { open, rm } from 'node:fs/promises';
 import { AppError, type IngestionJobDto } from '@cie/contracts';
 import type { IngestionLimits } from '@cie/ingestion';
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from './client';
+import { discardFile } from './deletion';
 import { runIngestionBatch, sanitizeFileName, UploadInterruptedError } from './ingestion-service';
+import { openStored, STORAGE_PATIENCE_MS, STORAGE_RETRY_MS, StorageUnavailableError, UploadMissingError } from './stored-files';
 
 export const INGESTION_TOPIC = 'ingestion.process';
 /** Backpressure: at most this many queued or running jobs per organization. */
 export const MAX_PENDING_INGESTION_JOBS = 5;
 const MAX_ATTEMPTS = 3;
-
-/** The stored upload is gone (storage cleaned or not shared with this worker): retrying cannot help. */
-class UploadMissingError extends Error {
-  constructor() {
-    super('The stored upload could not be opened.');
-    this.name = 'UploadMissingError';
-  }
-}
-
 
 const toDto = (j: { id: string; status: string; fileName: string | null; byteSize: bigint; sha256: string; batchId: string | null; errorCode: string | null; attempts: number; createdAt: Date; finishedAt: Date | null }): IngestionJobDto => ({
   id: j.id,
@@ -94,7 +86,7 @@ export async function cancelIngestionJob(prisma: PrismaClient, organizationId: s
   const job = await prisma.ingestionJob.findFirst({ where: { id, organizationId } });
   if (!job) throw new AppError('not_found', 'Job not found.');
   if (job.status === 'completed' || job.status === 'failed') throw new AppError('conflict', `This upload has already ${job.status === 'completed' ? 'finished' : 'failed'}.`);
-  if (waiting.count) await rm(job.storagePath, { force: true });
+  if (waiting.count) await discardFile(job.storagePath);
   return toDto(job);
 }
 
@@ -103,6 +95,10 @@ export async function cancelIngestionJob(prisma: PrismaClient, organizationId: s
  * using the job id as the batch's idempotency key so a retry after a crash resumes the same batch.
  * The claim is compare-and-set, so a duplicate queue message does nothing. The stored file is
  * removed once the job is finished either way.
+ *
+ * The attempt number is the claim's fencing token (P409): it only ever goes up, and every later
+ * write checks it. A worker that was paused, declared lost and replaced can therefore not reopen or
+ * fail the job its successor is working on or has finished, nor delete its file.
  */
 export async function runIngestionJob(
   prisma: PrismaClient,
@@ -111,16 +107,18 @@ export async function runIngestionJob(
   limits: IngestionLimits,
   options: { heartbeatMs?: number; leaseMs?: number } = {},
 ): Promise<'completed' | 'failed' | 'cancelled' | 'retry' | 'skipped'> {
-  const claimed = await prisma.ingestionJob.updateMany({ where: { id: jobId, organizationId, status: 'queued' }, data: { status: 'running', attempts: { increment: 1 } } });
-  if (claimed.count !== 1) return 'skipped';
-  const job = await prisma.ingestionJob.findFirstOrThrow({ where: { id: jobId, organizationId } });
+  const [job] = await prisma.ingestionJob.updateManyAndReturn({ where: { id: jobId, organizationId, status: 'queued' }, data: { status: 'running', attempts: { increment: 1 } } });
+  if (!job) return 'skipped';
+  const mine = { id: job.id, status: 'running', attempts: job.attempts };
+  /** Ends this claim; false when it is no longer ours. */
+  const finish = async (data: Prisma.IngestionJobUncheckedUpdateManyInput) => (await prisma.ingestionJob.updateMany({ where: mine, data: { ...data, finishedAt: new Date() } })).count === 1;
   // A heartbeat keeps updated_at fresh so the reconciler can tell a long upload from a lost worker.
   // The same beat notices a cancellation and stops the reader.
   let cancelled = false;
   let stop: (() => void) | null = null;
   const heartbeat = setInterval(() => {
     prisma.ingestionJob
-      .update({ where: { id: job.id, status: 'running' }, data: { status: 'running' }, select: { cancelRequestedAt: true } })
+      .update({ where: mine, data: { status: 'running' }, select: { cancelRequestedAt: true } })
       .then((j) => {
         if (!j.cancelRequestedAt) return;
         cancelled = true;
@@ -134,9 +132,7 @@ export async function runIngestionJob(
     if (!job.userId) throw new AppError('forbidden', 'The uploader no longer exists.');
     // Opened explicitly: a stream that fails to open emits 'error' before anything listens, which
     // crashed the worker process. Read errors after this still reach the reader through iteration.
-    const file = await open(job.storagePath, 'r').catch(() => {
-      throw new UploadMissingError();
-    });
+    const file = await openStored(job.storagePath);
     const source = file.createReadStream();
     source.on('error', () => undefined);
     stop = () => source.destroy(new UploadInterruptedError());
@@ -147,34 +143,39 @@ export async function runIngestionJob(
       source,
       limits,
       idempotencyKey: `job:${job.id}`,
+      receivedAt: job.createdAt,
       // Re-checked in every write transaction: an uploader whose access is revoked stops there.
       guard: { userId: job.userId, permission: 'ingestion:create' },
       ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
     });
-    await prisma.ingestionJob.updateMany({ where: { id: job.id, status: 'running' }, data: { status: 'completed', batchId: result.batchId, finishedAt: new Date(), errorCode: null } });
-    await rm(job.storagePath, { force: true });
+    if (!(await finish({ status: 'completed', batchId: result.batchId, errorCode: null }))) return 'skipped';
+    await discardFile(job.storagePath);
     return 'completed';
   } catch (error) {
-    const code = error instanceof AppError ? error.code : error instanceof UploadMissingError ? 'upload_missing' : 'internal_error';
+    const away = error instanceof StorageUnavailableError;
+    const code = error instanceof AppError ? error.code : error instanceof UploadMissingError ? 'upload_missing' : away ? 'storage_unavailable' : 'internal_error';
     // File problems (bad format, too large) will not improve on retry; infrastructure failures may.
     const permanent = error instanceof UploadMissingError || (error instanceof AppError && ['invalid_file', 'unsupported_media_type', 'payload_too_large', 'idempotency_key_reused', 'forbidden', 'authorization_revoked'].includes(error.code));
     const batch = await prisma.ingestionBatch.findUnique({ where: { organizationId_idempotencyKey: { organizationId, idempotencyKey: `job:${job.id}` } }, select: { id: true } });
     if (cancelled) {
       // Rows committed before the cancellation stay, as with any interrupted upload; the batch says so.
-      await prisma.ingestionJob.updateMany({ where: { id: job.id, status: 'running' }, data: { status: 'cancelled', errorCode: null, batchId: batch?.id ?? null, finishedAt: new Date() } });
-      await rm(job.storagePath, { force: true });
+      if (!(await finish({ status: 'cancelled', errorCode: null, batchId: batch?.id ?? null }))) return 'skipped';
+      await discardFile(job.storagePath);
       return 'cancelled';
     }
-    if (permanent || job.attempts >= MAX_ATTEMPTS) {
-      await prisma.ingestionJob.update({ where: { id: job.id }, data: { status: 'failed', errorCode: code, batchId: batch?.id ?? null, finishedAt: new Date() } });
-      await rm(job.storagePath, { force: true });
+    // Storage that is away is not the file's fault, so for a while it does not count against it.
+    const waitForStorage = away && Date.now() - job.createdAt.getTime() < STORAGE_PATIENCE_MS;
+    if (permanent || (job.attempts >= MAX_ATTEMPTS && !waitForStorage)) {
+      if (!(await finish({ status: 'failed', errorCode: code, batchId: batch?.id ?? null }))) return 'skipped';
+      await discardFile(job.storagePath);
       return 'failed';
     }
-    await prisma.$transaction([
-      prisma.ingestionJob.update({ where: { id: job.id }, data: { status: 'queued', errorCode: code } }),
-      prisma.outboxEvent.create({ data: { organizationId, topic: INGESTION_TOPIC, payload: { jobId: job.id }, availableAt: new Date(Date.now() + 2_000 * 2 ** job.attempts) } }),
-    ]);
-    return 'retry';
+    return prisma.$transaction(async (tx) => {
+      const requeued = await tx.ingestionJob.updateMany({ where: mine, data: { status: 'queued', errorCode: code } });
+      if (requeued.count !== 1) return 'skipped';
+      await tx.outboxEvent.create({ data: { organizationId, topic: INGESTION_TOPIC, payload: { jobId: job.id }, availableAt: new Date(Date.now() + (away ? STORAGE_RETRY_MS : 2_000 * 2 ** job.attempts)) } });
+      return 'retry';
+    });
   } finally {
     clearInterval(heartbeat);
   }
@@ -196,7 +197,7 @@ export async function reconcileIngestionJobs(prisma: PrismaClient, options: { st
     const failed = await prisma.ingestionJob.updateMany({ where: { id: j.id, status: 'running', updatedAt: { lt: cutoff } }, data: { status: 'failed', errorCode: 'attempts_exhausted', finishedAt: new Date() } });
     if (failed.count !== 1) continue;
     exhausted++;
-    await rm(j.storagePath, { force: true }).catch(() => undefined);
+    await discardFile(j.storagePath);
   }
   let reannounced = 0;
   const stale = await prisma.ingestionJob.findMany({ where: { status: 'running', updatedAt: { lt: cutoff }, attempts: { lt: MAX_ATTEMPTS } }, select: { id: true, organizationId: true }, take: 100 });

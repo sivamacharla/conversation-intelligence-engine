@@ -77,6 +77,8 @@ export { cancelIngestionJob, createIngestionJob, getIngestionJob, listIngestionJ
 export { METRIC_WINDOWS, opsMetrics, type MetricWindow, type OpsMetrics } from './ops-metrics';
 export { assertPaidCallsAllowed, expireReservations, organizationGate, RESERVATION_TTL_MS, reserveSpending, setSpendingLimits, spendingSummary, type SpendingLimits, type SpendingSummary } from './spending';
 export { acceptInvitation, bootstrapOrganization, changePassword, hashPassword, INVITATION_TTL_MS, inviteMember, listMembers, passwordProblem, setMemberRole, verifyLogin, verifyPassword, type LoginResult } from './accounts';
+export { discardFile } from './deletion';
+export { sweepStoredFiles } from './stored-files';
 export { applyRetention, deleteConversation, deleteConversations, deleteOrganization, exportOrganization, REMOVED_ANSWER, setRetention } from './privacy';
 export { TimeIdCursor } from './cursor';
 export { AUDIO_TOPIC, cancelAudioJob, createAudioJob, getAudioJob, listAudioJobs, MAX_AUDIO_ATTEMPTS, MAX_PENDING_AUDIO_JOBS, reconcileAudioJobs, runAudioJob, type AudioJobOptions } from './audio-jobs';
