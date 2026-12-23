@@ -3,7 +3,8 @@
 `docker-compose.prod.yml` runs the whole system on one machine, configured as production: HTTPS,
 password accounts, a restricted database role, read-only containers without a shell, health checks
 and restarts. It was built and tested on one Windows machine with Docker Desktop. It has never been
-deployed to a public host or a cloud account; [AWS.md](AWS.md) describes how it would be.
+deployed to a public host or a cloud account. For AWS there is a separate, tested but undeployed configuration:
+[AWS.md](AWS.md).
 
 ## What runs
 
@@ -72,9 +73,11 @@ would not hold across processes). An empty variable counts as unset.
 - **Workers.** Add capacity with `--scale worker=3`. A worker that dies loses nothing: its tasks are
   taken over when their lease ends (`TASK_LEASE_MS`, 60 s).
 - **Shutdown.** `docker compose stop` lets running tasks finish for 30 s, inside a 45 s grace period.
-- **Uploads** wait on the shared `uploads` volume. API and workers on different hosts need a shared
-  file system there; object storage is not implemented. Give each database its own volume: workers remove
-  uploads that their database does not need. If the volume is unreachable, jobs wait up to an hour for it.
+- **Uploads** wait on the shared `uploads` volume, or in an S3 bucket (`STORAGE_DRIVER=s3`, `S3_BUCKET`, `S3_REGION`; access
+  through the standard AWS credential chain, never a key in these files). With API and workers on different hosts,
+  use S3. Give each database its own volume, bucket or `S3_PREFIX`: workers remove uploads that their database does
+  not need. If the storage is unreachable, jobs wait up to an hour for it. Before switching from one to the other, let
+  the waiting jobs finish: a job looks for its upload where the setting says.
 - **Paid services** stay off until all of these are true: a provider and key are configured, the
   model has a price (`LLM_PRICES`), and an administrator has set the organization's daily and
   monthly limits.
@@ -88,8 +91,9 @@ node scripts/backup.mjs
 docker compose -f docker-compose.prod.yml --env-file production.env up -d --build --wait
 ```
 
-There are no down migrations. To go back, start the previous version against a restored backup;
-running an older version on a newer schema has not been tested. Building the text indexes locks writes to those tables while it runs; on a large
+There are no down migrations. New migrations must work with the version before them (add first, remove in a later
+release; `scripts/test/migrations.test.mjs` checks it), so that going back means starting the older version. That has been
+tested for no real pair of versions yet; with a restored backup it is safe in any case. Building the text indexes locks writes to those tables while it runs; on a large
 database, plan for a short maintenance window.
 
 ## Backup and restore
@@ -125,13 +129,16 @@ node scripts/restore.mjs backups/cie-<time>.dump --as cie_restored --app-role ci
 
 ## Image vulnerabilities
 
-Scanned on 2026-12-22 with grype 0.124.0:
+Scanned on 2026-12-23 with Trivy 0.68.2, which CI now runs on every change:
 
 | Image | Critical | High | Medium | Fix available |
 | --- | --- | --- | --- | --- |
-| `api`, `worker` | 0 | 10 | 14 | none of them |
-| `migrate` | 0 | 10 | 14 | none of them |
-| `web` | 0 | 0 | 1 | no |
+| `api`, `worker`, `migrate` | 0 | 1 | 28 | none of them |
+| `web` | 0 | 0 | 0 | – |
+
+The high one is CVE-2026-146838 in glibc's character conversion. Whether anything in these images reaches that code was not
+examined. The day before, grype 0.124.0 rated 10 findings as high in the same kind of image: the scanners rate differently, so
+the lower number is not an improvement. CI fails on a high or critical finding only when a fix exists.
 
 No image contains an npm package with a known vulnerability. The migration image had two, in the Prisma command-line
 tool, until they were overridden ([SECURITY.md](SECURITY.md#known-gaps)). The remaining findings are in glibc and the

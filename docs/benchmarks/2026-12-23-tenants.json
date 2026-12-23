@@ -1,0 +1,71 @@
+{
+  "note": "Synthetic data and the mock model on one machine. The delay of the model is simulated: no real model was called.",
+  "equalOrganizations": {
+    "runs": [
+      {
+        "org": "equal-1",
+        "conversations": 488,
+        "seconds": 14.9
+      },
+      {
+        "org": "equal-2",
+        "conversations": 488,
+        "seconds": 8.4
+      },
+      {
+        "org": "equal-3",
+        "conversations": 488,
+        "seconds": 14.6
+      },
+      {
+        "org": "equal-4",
+        "conversations": 488,
+        "seconds": 14.7
+      }
+    ],
+    "conversationsPerSecond": 130.3,
+    "resultsInTheWrongOrganization": 0
+  },
+  "smallAfterLarge": {
+    "smallAlone": {
+      "org": "small-alone",
+      "conversations": 48,
+      "seconds": 0.8
+    },
+    "large": {
+      "org": "large",
+      "conversations": 1950,
+      "seconds": 15.1
+    },
+    "small": {
+      "org": "small",
+      "conversations": 48,
+      "seconds": 12.1
+    }
+  },
+  "simulatedModelDelay": {
+    "msPerCall": 1500,
+    "tasksPerWorker": 4,
+    "conversationsAtOncePerTask": 4,
+    "runs": [
+      {
+        "workers": 1,
+        "conversations": 234,
+        "seconds": 59.6,
+        "perSecond": 3.9
+      },
+      {
+        "workers": 2,
+        "conversations": 234,
+        "seconds": 32.3,
+        "perSecond": 7.2
+      },
+      {
+        "workers": 4,
+        "conversations": 234,
+        "seconds": 22.8,
+        "perSecond": 10.3
+      }
+    ]
+  }
+}

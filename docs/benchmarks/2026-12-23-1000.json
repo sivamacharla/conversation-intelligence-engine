@@ -1,0 +1,146 @@
+{
+  "note": "Synthetic data, mock model that answers instantly, one machine. Not customer traffic and not real-model throughput.",
+  "machine": {
+    "cpu": "13th Gen Intel(R) Core(TM) i7-1355U",
+    "logicalCpus": 12,
+    "memoryGb": 16,
+    "os": "win32 10.0.26300",
+    "node": "v24.18.0",
+    "database": "PostgreSQL 17 in Docker on the same machine"
+  },
+  "parameters": {
+    "size": 1000,
+    "analyse": 1000,
+    "workers": 2,
+    "concurrency": 4,
+    "repeat": 50,
+    "newIndexes": true
+  },
+  "ingestion": {
+    "ms": 1762,
+    "cpuPercentOfOneCore": 68,
+    "peakRssMb": 225,
+    "megabytes": 1,
+    "conversationsPerSecond": 568,
+    "transactionsPerConversation": 0.02,
+    "batchesOf5000": {
+      "n": 1,
+      "p50": 1671.1,
+      "p95": 1671.1,
+      "p99": 1671.1,
+      "max": 1671.1
+    },
+    "stored": {
+      "conversations": 975,
+      "segments": 10029,
+      "mb": 23
+    }
+  },
+  "analysis": {
+    "ms": 11358,
+    "cpuPercentOfOneCore": 3,
+    "peakRssMb": 206,
+    "conversationsAnalysed": 975,
+    "conversationsStored": 975,
+    "conversationsPerSecond": 85.8,
+    "transactionsPerConversation": 5,
+    "workerCpuPercentOfOneCore": [
+      64,
+      57
+    ],
+    "workerPeakRssMb": [
+      246,
+      251
+    ],
+    "queueWaitMs": {
+      "p50": 2248,
+      "p95": 4083,
+      "p99": 4408
+    },
+    "taskMs": {
+      "p50": 653,
+      "p95": 889,
+      "p99": 960
+    },
+    "failedTasks": 0
+  },
+  "recovery": {
+    "leaseMs": 5000,
+    "interruptedTasks": 2,
+    "msFromKillToInterruptedTasksRedone": 7919,
+    "msFromKillToRunFinished": 16754,
+    "duplicateOrMissingExtractions": false
+  },
+  "queryLatencyMs": {
+    "dashboard overview (90 days)": {
+      "n": 50,
+      "p50": 26.3,
+      "p95": 40.2,
+      "p99": 61,
+      "max": 61
+    },
+    "chat: rates by product": {
+      "n": 50,
+      "p50": 17.3,
+      "p95": 24.8,
+      "p99": 25.8,
+      "max": 25.8
+    },
+    "chat: evidence for a topic": {
+      "n": 50,
+      "p50": 10.5,
+      "p95": 16.2,
+      "p99": 20.5,
+      "max": 20.5
+    },
+    "transcript search, common word": {
+      "n": 50,
+      "p50": 10.6,
+      "p95": 12,
+      "p99": 17,
+      "max": 17
+    },
+    "transcript search, no match": {
+      "n": 50,
+      "p50": 4.7,
+      "p95": 6.2,
+      "p99": 7,
+      "max": 7
+    },
+    "conversation list, first page": {
+      "n": 50,
+      "p50": 1.7,
+      "p95": 2.8,
+      "p99": 3.5,
+      "max": 3.5
+    },
+    "conversation list with text filter": {
+      "n": 50,
+      "p50": 1.9,
+      "p95": 4.4,
+      "p99": 4.9,
+      "max": 4.9
+    },
+    "conversation list, text without a match": {
+      "n": 50,
+      "p50": 1.1,
+      "p95": 2,
+      "p99": 2.2,
+      "max": 2.2
+    },
+    "one conversation": {
+      "n": 50,
+      "p50": 2,
+      "p95": 2.8,
+      "p99": 3.1,
+      "max": 3.1
+    }
+  },
+  "costPerConversation": {
+    "inputTokens": 3364,
+    "outputTokens": 414,
+    "modelCalls": 2,
+    "formula": "inputTokens x input price + outputTokens x output price; tokens are estimated, not reported by a provider",
+    "exampleUsdAt1And4PerMTok": 0.00502
+  }
+}

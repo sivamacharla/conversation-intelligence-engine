@@ -1,5 +1,8 @@
 # Talking points: founding AI engineer
 
+*Conversation Intelligence Engine: Multi-Agent AI Platform for Voice Analytics, Business Intelligence & Workflow
+Automation.*
+
 Notes for talking about this project. Say the uncomfortable parts first; they are the most convincing.
 
 ## In one minute
@@ -39,6 +42,20 @@ cases I had not tuned for: 14% to 36%. Without the held-out set I would have rep
 carry over was the restraint: values claimed although the call says nothing about them fell from 21% to 2%
 there too.
 
+**An improvement that was none.** Every wrong claim my rules accepted had a real quote behind it, so I wrote checks on what a
+quote can prove: a promise is no resolution, *okay* is no feeling. On the calls I had studied, wrong accepted values fell
+from 32% to 22%. Then I froze everything, wrote 70 new calls and scored them once: 21.3% before, 21.9% after. The checks had
+held two right claims and no wrong one. I report both numbers, kept the checks because they only ever ask a person, and
+made the tool count for each check how often it is right. A real model will decide which stay.
+
+**Two of my own label sets contradicted each other.** One called a polite *okay* neutral, the other *not stated*. No system
+could have done well on both, and seven "errors" were only that. People label by one written guide now, and the models get the
+same sentences.
+
+**The adapter that would have failed on its first call.** It sent `temperature: 0` and forced a tool call, as every example
+did when I wrote it. Current models refuse both. My tests passed, because my fake server accepted what my code sent. I found it
+by reading the providers' documentation line by line, not by testing. Lesson: a fake proves what you believed, not what is.
+
 **My own report misled.** That last figure used to stand here, and in the evaluation report, as "accepted but
 wrong". It only counted invented values, not wrong ones; with both it is 11% on the held-out set and 32% on
 a third set I wrote later. The number was right and its name was not. Lesson: check what a metric is
@@ -68,17 +85,21 @@ users are in, not the state that is easy to measure.
 | --- | --- |
 | 0 of 48 unsupported statements accepted | Statements written by the same author as the checker |
 | 100% of quotes exist in the transcript | Enforced by code, so it should be 100% |
-| Topic 81% development, 36% held-out, 42% on `review-v1` | Keyword rules, unreviewed labels |
-| Accepted but wrong: 6%, 11% and 32% on the same sets | The same. The third set has longer, more ordinary calls |
+| Topic 81% on the development set, 29% on the final set | Keyword rules, unreviewed labels |
+| Accepted but wrong: 6% and 22% on the same sets | The same. The final set was written after the rules were frozen |
+| $84 and $424 a month on AWS | List prices, computed, nothing deployed |
 | Throughput and latency in [BENCHMARKS.md](BENCHMARKS.md) | Instant mock model, one laptop |
 
-Never say: "81% accurate", "tested in production", "handles 100,000 customers", or "analysed 100,000
-conversations": the large benchmark stored and searched about 100,000 and analysed 5,000 of them.
+Never say: "81% accurate", "tested in production", "deployed on AWS", "handles 100,000 customers", or "analysed 100,000
+conversations" without adding "with a mock that answers instantly".
 
 ## Likely questions
 
 - **"How would it do with a real model?"** Unknown. I have the harness with a spending cap; it needs a
   budget. I expect recall to rise a lot and the critic to matter more.
+- **"Is it deployed?"** No. The configuration, the release workflow and the alarms are written and tested against a pretend AWS. What
+  only a real account can show, I list in [AWS.md](AWS.md#not-known-until-it-runs).
+- **"Why Fargate and not Kubernetes?"** Two services and a one-off task. A cluster would cost more to run than they do.
 - **"What breaks first at 100 times the volume?"** The provider's rate limits. Then the budget row, which I would
   split into shares per worker. Then dashboard queries, which I would precompute per day.
 - **"Prompt injection?"** Assume it succeeds. The model has no tools, cannot write a sentence to the user,

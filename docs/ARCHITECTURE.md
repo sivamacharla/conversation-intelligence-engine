@@ -8,7 +8,7 @@ flowchart LR
   web -->|/v1| api[API<br/>Fastify]
   api -->|rows + outbox event<br/>in one transaction| pg[(PostgreSQL<br/>state, results, budgets,<br/>outbox, audit)]
   api -.->|shared rate limits| redis[(Redis<br/>BullMQ)]
-  api -->|recordings, uploads| files[(upload folder)]
+  api -->|recordings, uploads| files[(uploads<br/>folder or S3)]
   subgraph workers [Workers]
     analysis[analysis<br/>discover, extract, critic,<br/>uploads, actions, retention]
     audio[audio<br/>transcription]
@@ -28,6 +28,31 @@ flowchart LR
   gate -.->|opt-in, paid| real[OpenAI / Bedrock /<br/>speech-to-text]
   api -.-> otel[OpenTelemetry collector]
   analysis -.-> otel
+```
+
+The agents, and what stands between a model's answer and the database:
+
+```mermaid
+flowchart LR
+  conv[masked<br/>conversations] --> disc[Discovery agent<br/>proposes topics from a sample]
+  disc --> tax[(taxonomy<br/>version)]
+  conv --> ext[Extraction agent<br/>fields, topics, quotes]
+  tax --> ext
+  names[product names<br/>of the organization] --> ext
+  ext --> code1{code: quote exact?<br/>own conversation?<br/>injected text?}
+  code1 --> code2{code: can the quote<br/>carry the claim?}
+  code2 --> critic[Critic agent<br/>may be another model]
+  critic -->|rejected, once| rev[Extraction again<br/>may be a stronger model]
+  rev --> code1
+  critic -->|supported| ok[(accepted)]
+  critic -->|unsure or rejected twice| person[(held for a person)]
+  code2 -->|no| person
+  ok --> sql[SQL statistics<br/>counts, intervals]
+  sql --> chat[Chat planner and composer<br/>point at results]
+  chat --> code3{code: checks each claim,<br/>writes the sentence}
+  sql --> act[Action planner<br/>proposes]
+  act --> code4{code: allowed type?<br/>no money, no orders?}
+  code4 --> human[a person approves] --> mocksys[mock system]
 ```
 
 PostgreSQL holds all state. Redis only carries "look at this job" messages and rate-limit counters,
@@ -178,7 +203,11 @@ commands, HTTP requests or writes.
 
 Prompts keep instructions and data apart: the task is in the system and user instructions; the
 transcript goes only into a `<<<DATA … DATA>>>` block as JSON, with the markers escaped inside it,
-under a notice that the content is untrusted.
+under a notice that the content is untrusted. Topic meanings and the organization's product names go there
+too, because they can come from uploaded files.
+
+What each label means is written once (`definitions.ts`). The extractor, the critic and the people who label the
+evaluation sets all work from it.
 
 ### Validation of model output
 
@@ -188,6 +217,7 @@ under a notice that the content is untrusted.
 | Evidence: segment belongs to this conversation, quote is exact, span does not split a character | wrong offsets re-anchored to the exact quote; otherwise the evidence is dropped |
 | A claim with no valid evidence left | field `rejected` (`no_valid_evidence`) |
 | Evidence only from text that looks like an injected instruction | field `needs_review` |
+| The quote cannot carry the claim: a promise as a resolution, politeness as a feeling, somebody else's words as the customer's, no word about time as urgency, a later denial, signals both ways, a product the organization does not have (`semantics.ts`) | field `needs_review` with the reason; the value is not changed |
 | Free text a model wrote | redacted with the ingestion rules, links replaced by `[URL]`, control characters removed |
 | Topic keys not in the taxonomy | dropped; none left → `unclassified` |
 | Critic verdict per claim: `pass` / `fail` / `uncertain` and a reason code (no free text) | `fail` → the field is regenerated; still failing or uncertain → `needs_review` |
@@ -205,8 +235,33 @@ Fields keep three statuses apart: `present` (with evidence), `not_mentioned`, an
   fabricated or foreign evidence). It is not a language model.
 - **OpenAI**: Chat Completions with a JSON-schema response format, through `fetch`. Tested against a
   local fake server only.
-- **Bedrock**: Converse API with one forced tool whose input schema is the output schema. Tested
+- **Bedrock**: Converse API, with a structured output or, for models without it, one forced tool. Tested
   with a fake client only.
+
+Models of one provider differ, so each has settings (`settings.ts`), with defaults for the GPT-5/6 and Claude 5
+families from their documentation and `LLM_MODEL_SETTINGS` to change them:
+
+| Setting | Why |
+| --- | --- |
+| Temperature or none | Reasoning models refuse the parameter |
+| Effort, and room for thinking | Thinking is billed as output. It is added to the request's limit *and* to what is reserved |
+| Largest request | Checked before sending: the context window, or the end of the price tier |
+| How the schema is asked for | Strict where the model supports it. What a provider cannot enforce (lengths, counts) is said in words and still checked here |
+| Least timeout | The first use of a schema can take 90 s on Bedrock |
+
+One function puts a provider to use (`guardProvider`): hold the worst case, call, record, charge, retry. Which failures
+do what:
+
+| | Retried | Second model, if configured |
+| --- | --- | --- |
+| Outage, timeout, rate limit, no connection | Yes, with growing random pauses; a `Retry-After` is waited out in full or not at all | Yes, after the retries |
+| Unknown model | No | Yes |
+| Unusable answer | Yes | No |
+| Refusal, bad request, too large, credentials, used-up quota, spending limit, cancelled | No | No: another model must not be a way round them |
+
+A second model needs `LLM_FALLBACKS`, belongs to the same provider, has its own price, and counts against the same limits.
+`LLM_ROUTES` sends a purpose to another model: `critic.review` to a stronger critic, or `extraction.revise`, the second
+look at claims the critic rejected, so that only the doubtful part pays for a stronger model.
 
 Wrappers, applied per request: `withRetries(withBudget(withInstrumentation(provider)))`. Retries use
 exponential backoff with jitter and honour `Retry-After`; invalid output counts as retryable. The
@@ -394,9 +449,23 @@ received. A new upload after the deletion is a person's decision and is accepted
 ### Stored files
 
 A file is removed right after the transaction that makes it unnecessary, and a process can die in between. No row
-then points to the file, so recovery starts from the folder: workers remove uploads older than an hour that no
-waiting or running job needs. Only "no such file in a folder that exists" counts as a lost upload; any other error
-is the storage's, and the job waits for it.
+then points to the file, so recovery starts from the storage: workers remove uploads older than an hour that no
+waiting or running job needs. Only "no such file in a folder that exists" (or S3's `NoSuchKey`) counts as a lost upload;
+any other error is the storage's, and the job waits for it.
+
+## Storage for uploads (`packages/storage`)
+
+One interface, `ObjectStore` (put, open, delete, list, check), and two implementations that pass the same tests: a folder
+for one machine, and S3 for several. `STORAGE_DRIVER` chooses.
+
+- **Keys** are `org/<organization>/<random>.upload`. The name of the file is not in them. Before a worker reads or removes an
+  upload it checks that the key belongs to the job's organization, so a wrong row cannot reach another tenant's file.
+- **Streaming.** Nothing is held in memory: at most two parts of 8 MB per upload to S3. The size is limited while bytes
+  arrive. A broken upload leaves nothing: the folder writes to a `.partial` name first, S3 aborts the multipart upload.
+- **Checksums.** S3 checks each part. The SHA-256 of what arrived is saved with the job, and a worker reads the upload to its
+  end and compares before the first row is stored or a transcription is paid for.
+- **Failures.** Away, refused, throttled or expired credentials: new uploads get 503, waiting jobs try again for an hour
+  without using up their attempts. Damaged: tried again, then `upload_damaged`. Gone: fails at once.
 
 ### Lists that were cut
 
