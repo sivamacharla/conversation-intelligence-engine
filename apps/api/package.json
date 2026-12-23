@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Fastify HTTP API: auth, tenancy guards, ingestion and conversation endpoints.",
   "scripts": {
-    "dev": "tsx watch --clear-screen=false src/server.ts",
+    "dev": "node --watch --watch-preserve-output --import tsx src/server.ts",
     "start": "node dist/server.js",
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json",
