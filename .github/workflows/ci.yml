@@ -66,7 +66,7 @@ jobs:
       - name: Storage against an S3-compatible server
         run: |
           docker run -d --name s3 -p 127.0.0.1:8333:8333 -v "$PWD/infra/dev/seaweedfs-s3.json:/etc/s3.json:ro" chrislusf/seaweedfs:4.02 server -s3 -s3.config=/etc/s3.json -dir=/data
-          for _ in $(seq 1 30); do node scripts/s3-test-bucket.mjs && break; sleep 2; done
+          node scripts/s3-test-bucket.mjs || { docker logs --tail 50 s3; exit 1; }
           pnpm --filter @cie/storage test
         env:
           CIE_S3_TEST_ENDPOINT: http://127.0.0.1:8333

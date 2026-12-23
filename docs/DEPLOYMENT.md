@@ -62,6 +62,15 @@ organization again, and tries what a viewer and another organization must not do
 the worker, restarts Redis and PostgreSQL during a run, takes and restores a backup, leaves a file behind for
 the workers to clean up, and signs in through two API containers to see that they share one rate limit. Use `--faults` only on a stack without real data.
 
+The storage tests can also run against a real S3 server on this machine, with the placeholder keys of `infra/dev/seaweedfs-s3.json`:
+
+```bash
+docker run -d --name s3 -p 127.0.0.1:8333:8333 -v "$PWD/infra/dev/seaweedfs-s3.json:/etc/s3.json:ro" chrislusf/seaweedfs:4.02 server -s3 -s3.config=/etc/s3.json -dir=/data
+node scripts/s3-test-bucket.mjs    # waits until the server can store a file, about half a minute
+CIE_S3_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=cie_local_app AWS_SECRET_ACCESS_KEY=cie_local_dev_only pnpm --filter @cie/storage test
+docker rm -f s3
+```
+
 ## Configuration
 
 Every variable is described in [`.env.example`](../.env.example). In production the API refuses to

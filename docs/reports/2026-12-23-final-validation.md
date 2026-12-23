@@ -107,7 +107,8 @@ again; the figure combines both runs. The property tests ran 3,000 cases for eac
 layout is by organization, so they now look there; what they check is the same, and files are counted at every depth. One expected the
 health answer without the storage's state, which it now has. One expected a refusal to be a broken answer, which would be paid for
 twice; it now expects a refusal. Two browser tests that play the worker had to be told where uploads are. My own release test had a
-time limit that a busy machine could pass.
+time limit that a busy machine could pass. The first run on GitHub failed in the new storage step, because it started before the
+test server could store anything; it now waits for that.
 
 **Recovery**, each caused on purpose: a killed worker, PostgreSQL and Redis restarts, storage that refuses, breaks off or
 damages, a provider that times out, limits or answers nonsense. What happened is in [OPERATIONS.md](../OPERATIONS.md#what-was-tried-and-where).

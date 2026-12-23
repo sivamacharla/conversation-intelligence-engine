@@ -37,7 +37,9 @@ Earlier reports: [milestone 2](reports/2026-12-22-final-implementation-and-qa.md
 | `node scripts/smoke-prod.mjs --faults` | 0 | 34 of 34 checks |
 | `pnpm benchmark:mock`, all rows analysed, at 1,000, 10,000 and 100,000; `pnpm benchmark:tenants` | 0 | [BENCHMARKS.md](BENCHMARKS.md) |
 
-The new CI steps (infrastructure, image scan, S3 server) have run here but not yet on GitHub.
+**First run on GitHub** (51362806098): the infrastructure tests, the image scan and the 34 production checks passed, and so did the
+unit and integration tests. The storage step failed: a fresh test server creates a bucket up to ten seconds before it can store a
+file, and the step did not wait for that. It now waits until a file has been stored.
 
 ## What exists
 
