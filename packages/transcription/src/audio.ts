@@ -67,7 +67,16 @@ interface WavLayout {
   dataEnd: number;
 }
 
+/**
+ * Finds the format and the audio, and refuses a file whose header contradicts itself or the file.
+ * The declared sizes and rates decide the duration, the price and what a provider hears, so none is
+ * taken on trust: the RIFF length must be the file's (N401), the byte rate must follow from the
+ * sample rate (N402), and the audio must end with a complete sample (N403).
+ */
 function wavLayout(b: Buffer): WavLayout {
+  const riffEnd = 8 + b.readUInt32LE(4);
+  // A RIFF chunk of odd length is followed by one padding byte that its length does not count.
+  if (riffEnd !== b.length && riffEnd + (riffEnd % 2) !== b.length) throw new AudioError('corrupted_audio');
   let fmt: Omit<WavLayout, 'dataStart' | 'dataEnd'> | null = null;
   for (let at = 12; at + 8 <= b.length; ) {
     const id = b.toString('latin1', at, at + 4);
@@ -80,14 +89,15 @@ function wavLayout(b: Buffer): WavLayout {
       if (tag === 0xfffe && size >= 40 && start + 26 <= b.length) tag = b.readUInt16LE(start + 24);
       const f = { channels: b.readUInt16LE(start + 2), sampleRate: b.readUInt32LE(start + 4), blockAlign: b.readUInt16LE(start + 12), bits: b.readUInt16LE(start + 14), float: tag === 3 };
       if (tag !== 1 && tag !== 3) throw new AudioError('unsupported_format');
-      if (f.channels < 1 || f.channels > 8 || f.sampleRate < 4_000 || f.sampleRate > 192_000 || !(f.float ? [32] : [8, 16, 24, 32]).includes(f.bits) || f.blockAlign !== (f.channels * f.bits) / 8) throw new AudioError('corrupted_audio');
+      if (f.channels < 1 || f.channels > 8 || f.sampleRate < 4_000 || f.sampleRate > 192_000 || !(f.float ? [32] : [8, 16, 24, 32]).includes(f.bits) || f.blockAlign !== (f.channels * f.bits) / 8 || b.readUInt32LE(start + 8) !== f.sampleRate * f.blockAlign) throw new AudioError('corrupted_audio');
       fmt = f;
     } else if (id === 'data') {
       if (!fmt) throw new AudioError('corrupted_audio');
       if (size === 0) throw new AudioError('empty_audio');
       // Declared longer than the file: an interrupted recording or upload.
       if (start + size > b.length) throw new AudioError('corrupted_audio');
-      return { ...fmt, dataStart: start, dataEnd: start + size - (size % fmt.blockAlign) };
+      if (size % fmt.blockAlign !== 0) throw new AudioError('corrupted_audio');
+      return { ...fmt, dataStart: start, dataEnd: start + size };
     }
     at = start + size + (size % 2);
   }
@@ -198,21 +208,27 @@ function mp3Info(b: Buffer): AudioInfo {
   let samples = 0;
   let lost = 0;
   let first: Frame | null = null;
+  /** Where the next frame starts if nothing but frames follows. */
+  let next = at;
   while (at + 4 <= end) {
     const f = frameAt(b, at);
     // The same rate as the first frame: random bytes that happen to look like a header rarely match.
-    if (f && (!first || f.sampleRate === first.sampleRate)) {
-      if (at + f.bytes > end) break;
+    if (f && (!first || f.sampleRate === first.sampleRate) && at + f.bytes <= end) {
       first ??= f;
       frames++;
       samples += f.samples;
       at += f.bytes;
+      next = at;
     } else {
+      // A frame that starts right after the last one and does not fit: the end of the call is missing (N404).
+      if (f && first && at === next) throw new AudioError('corrupted_audio');
       at++;
       lost++;
     }
   }
   if (!first || frames < 3) throw new AudioError(end - at < 4 && frames === 0 && lost === 0 ? 'empty_audio' : 'corrupted_audio');
+  // Too few bytes left for a whole frame header, but they start one.
+  if (at === next && at < end && b[at] === 0xff && (at + 1 >= end || (b[at + 1]! & 0xe0) === 0xe0)) throw new AudioError('corrupted_audio');
   // A little padding between frames is normal; a file that is mostly not frames is not.
   if (lost > (end - 0) * 0.1) throw new AudioError('corrupted_audio');
   return { format: 'mp3', channels: first.channels, sampleRate: first.sampleRate, durationMs: Math.round((samples / first.sampleRate) * 1000) };

@@ -25,6 +25,7 @@ export const REJECTION_CODES = [
   'too_many_segments',
   'duplicate_in_batch_conflict',
   'external_id_conflict',
+  'conversation_deleted',
   'row_limit_exceeded',
 ] as const;
 export const RejectionCode = z.enum(REJECTION_CODES);

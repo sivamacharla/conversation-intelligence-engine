@@ -42,13 +42,17 @@ export function allGates(...gates: BudgetGate[]): BudgetGate {
         throw error;
       }
       return {
-        settle: async (m, usage, failure) => {
-          for (const h of holds) await h.settle(m, usage, failure);
-        },
-        release: async () => {
-          for (const h of holds) await h.release();
-        },
+        // One gate that cannot be reached must not keep the others from being settled.
+        settle: async (m, usage, failure) => every(holds.map((h) => () => h.settle(m, usage, failure))),
+        release: async () => every(holds.map((h) => () => h.release())),
       };
     },
   };
+}
+
+/** Runs every step in order, then reports the first failure, if any. */
+async function every(steps: Array<() => Promise<void>>): Promise<void> {
+  const errors: unknown[] = [];
+  for (const step of steps) await step().catch((error: unknown) => errors.push(error));
+  if (errors.length) throw errors[0];
 }

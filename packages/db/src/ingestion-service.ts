@@ -53,6 +53,8 @@ export interface RunIngestionInput {
   chunkSize?: number;
   /** Re-checked inside every write transaction; a revoked uploader stops at the next boundary. */
   guard?: UploaderGuard;
+  /** When the file was received, if that was before this call (a stored upload). */
+  receivedAt?: Date;
   /** Lease of the running batch; once its heartbeat is older than this, any process may fail it. */
   leaseMs?: number;
   /** How long a request whose key belongs to a running batch waits for it before answering 409. */
@@ -442,6 +444,18 @@ function classify(error: unknown, batchId: string): Failure {
   return { code: 'internal_error', message: 'Ingestion stopped because of an internal error. Retry with the same Idempotency-Key.', response: null };
 }
 
+/** When the first attempt at this upload started: a retry of an interrupted upload is still the same upload. */
+async function firstReceived(prisma: PrismaClient, batchId: string): Promise<Date> {
+  let first = new Date();
+  for (let id: string | null = batchId, depth = 0; id && depth < 100; depth++) {
+    const b: { createdAt: Date; retryOfBatchId: string | null } | null = await prisma.ingestionBatch.findUnique({ where: { id }, select: { createdAt: true, retryOfBatchId: true } });
+    if (!b) break;
+    first = b.createdAt;
+    id = b.retryOfBatchId;
+  }
+  return first;
+}
+
 async function ingest(
   prisma: PrismaClient,
   input: RunIngestionInput,
@@ -453,6 +467,7 @@ async function ingest(
   const target = { id: batchId, organizationId };
   const leaseMs = input.leaseMs ?? DEFAULT_LEASE_MS;
 
+  const receivedAt = input.receivedAt ?? (await firstReceived(prisma, batchId));
   await transitionBatch(prisma, target, 'processing', { startedAt: new Date() });
   await touchBatch(prisma, target);
   const heartbeat = setInterval(() => {
@@ -471,6 +486,7 @@ async function ingest(
         organizationId,
         batchId,
         guard: input.guard,
+        receivedAt,
         onRetry: input.onRetry,
         received: () => reader.snapshot(),
       }),

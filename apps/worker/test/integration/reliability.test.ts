@@ -78,15 +78,17 @@ describe('database budget', () => {
     await expect(gate.hold('m', 1, 1)).rejects.toMatchObject({ kind: 'budget_exceeded' });
   });
 
-  it('failed calls: an error response costs nothing, a processed failure costs its usage, no answer costs the worst case', async () => {
+  it('failed calls: a refusal costs nothing, a processed failure costs its usage, a server error or no answer costs the worst case (N408)', async () => {
     const runId = await runningRun();
     const gate = gateFor(runId);
-    await gate.hold('m', 100, 100).then((h) => h.settle('m', null, { kind: 'unavailable', status: 503 }));
+    await gate.hold('m', 100, 100).then((h) => h.settle('m', null, { kind: 'rate_limited', status: 429 }));
     expect((await counters(runId)).llmTokens).toBe(0);
     await gate.hold('m', 100, 100).then((h) => h.settle('m', { inputTokens: 70, outputTokens: 100, estimated: false }, { kind: 'invalid_output' }));
     expect((await counters(runId)).llmTokens).toBe(170);
     await gate.hold('m', 100, 100).then((h) => h.settle('m', null, { kind: 'timeout' }));
     expect(await counters(runId)).toMatchObject({ llmRequests: 3, llmTokens: 370 });
+    await gate.hold('m', 100, 100).then((h) => h.settle('m', null, { kind: 'unavailable', status: 503 }));
+    expect(await counters(runId)).toMatchObject({ llmRequests: 4, llmTokens: 570 });
   });
 
   it('a cost limit without a price for the model refuses every call', async () => {

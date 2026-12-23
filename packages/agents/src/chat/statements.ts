@@ -1,4 +1,4 @@
-import { ALPHA, compareRates, FACT_METRICS, LIMITATIONS, type Claim, type Fact, type RateEstimate, type ResultScope, type TrendFact, type VerifiedStatement } from '@cie/contracts';
+import { ALPHA, compareRates, Fact, FACT_METRICS, LIMITATIONS, ResultScope, TrendFact, type Claim, type RateEstimate, type VerifiedStatement } from '@cie/contracts';
 import type { EvidenceItem, ToolResult } from './tools';
 
 /*
@@ -63,15 +63,17 @@ export function rankable(facts: readonly Fact[]): Fact[] {
   return first ? groups.filter((f) => f.id === first.id || comparable(first, f)) : [];
 }
 
-export function rankText(facts: readonly Fact[], order: 'highest' | 'lowest'): { text: string; facts: Fact[] } | null {
+/** `total` is how many groups were compared when `facts` lists only some of them. */
+export function rankText(facts: readonly Fact[], order: 'highest' | 'lowest', total?: number): { text: string; facts: Fact[] } | null {
   const groups = rankable(facts);
-  if (groups.length < 2) return null;
+  const compared = total ?? groups.length;
+  if (groups.length < 2 || compared < groups.length) return null;
   const sorted = [...groups].sort((a, b) => (order === 'highest' ? b.value! - a.value! : a.value! - b.value!) || a.subject.label.localeCompare(b.subject.label));
   const [top, next] = sorted as [Fact, Fact];
   const label = FACT_METRICS[top.metric].label;
-  const clear = differs(top, next, groups.length);
+  const clear = differs(top, next, compared);
   return {
-    text: `${order === 'highest' ? 'Highest' : 'Lowest'} ${label} among ${int(groups.length)} groups with enough data: ${subject(top)}, ${measured(top)}. Next: ${subject(next)}, ${measured(next)}. ${clear ? 'The gap between them is statistically significant.' : 'The gap between them is not statistically significant, so the order could be chance.'}`,
+    text: `${order === 'highest' ? 'Highest' : 'Lowest'} ${label} among ${int(compared)} groups with enough data: ${subject(top)}, ${measured(top)}. Next: ${subject(next)}, ${measured(next)}. ${clear ? 'The gap between them is statistically significant.' : 'The gap between them is not statistically significant, so the order could be chance.'}`,
     facts: [top, next],
   };
 }
@@ -87,7 +89,15 @@ export function trendText(t: TrendFact): string {
 
 export const quoteText = (e: EvidenceItem) => `Example from conversation ${e.externalId}: \u201C${e.quote.replace(/\s+/g, ' ').trim()}\u201D`;
 
-export type ClaimProblem = 'unknown_result' | 'unknown_fact' | 'unknown_evidence' | 'not_comparable' | 'not_rankable' | 'duplicate_claim';
+export type ClaimProblem = 'unknown_result' | 'unknown_fact' | 'inconsistent_fact' | 'unknown_evidence' | 'not_comparable' | 'not_rankable' | 'duplicate_claim';
+
+/** Checked once per object; a result's facts are read many times. */
+const checked = new WeakMap<object, boolean>();
+function consistent(x: Fact | TrendFact | ResultScope, schema: typeof Fact | typeof TrendFact | typeof ResultScope): boolean {
+  let ok = checked.get(x);
+  if (ok === undefined) checked.set(x, (ok = schema.safeParse(x).success));
+  return ok;
+}
 
 /** Turns one claim into its sentence, or says why the results do not support it. */
 export function verifyClaim(claim: Claim, results: readonly ToolResult[]): { ok: true; statement: VerifiedStatement } | { ok: false; code: ClaimProblem } {
@@ -103,21 +113,28 @@ export function verifyClaim(claim: Claim, results: readonly ToolResult[]): { ok:
   switch (claim.type) {
     case 'fact': {
       const f = fact(claim.fact);
-      return f ? done('fact', factText(f), [f]) : { ok: false, code: 'unknown_fact' };
+      if (!f) return { ok: false, code: 'unknown_fact' };
+      // Numbers that contradict each other are not repeated, not even the plausible ones (N409).
+      return consistent(f, Fact) ? done('fact', factText(f), [f]) : { ok: false, code: 'inconsistent_fact' };
     }
     case 'compare': {
       const a = fact(claim.a);
       const b = fact(claim.b);
       if (!a || !b) return { ok: false, code: 'unknown_fact' };
-      return comparable(a, b) ? done('compare', compareText(a, b, rankable(result.facts).length), [a, b]) : { ok: false, code: 'not_comparable' };
+      if (!consistent(a, Fact) || !consistent(b, Fact)) return { ok: false, code: 'inconsistent_fact' };
+      return comparable(a, b) ? done('compare', compareText(a, b, result.ranking?.groups ?? rankable(result.facts).length), [a, b]) : { ok: false, code: 'not_comparable' };
     }
     case 'rank': {
-      const r = rankText(result.facts, claim.order);
+      // One wrong number can change the order of all of them.
+      if (!result.facts.every((f) => consistent(f, Fact))) return { ok: false, code: 'inconsistent_fact' };
+      if (result.ranking && !result.ranking.orders.includes(claim.order)) return { ok: false, code: 'not_rankable' };
+      const r = rankText(result.facts, claim.order, result.ranking?.groups);
       return r ? done('rank', r.text, r.facts) : { ok: false, code: 'not_rankable' };
     }
     case 'trend': {
       const t = result.trends.find((x) => x.id === claim.trend);
-      return t ? done('trend', trendText(t), [t.previous, t.current]) : { ok: false, code: 'unknown_fact' };
+      if (!t) return { ok: false, code: 'unknown_fact' };
+      return consistent(t, TrendFact) ? done('trend', trendText(t), [t.previous, t.current]) : { ok: false, code: 'inconsistent_fact' };
     }
   }
 }
@@ -127,7 +144,7 @@ export const renderStatement = (s: VerifiedStatement) => (s.citation ? `${s.text
 export const renderAnswer = (statements: readonly VerifiedStatement[]) => statements.map(renderStatement).join('\n');
 
 export function scopeStatement(r: ToolResult): VerifiedStatement | null {
-  return r.scope ? { type: 'scope', text: scopeText(r.scope), citation: r.id, facts: [], evidence: null } : null;
+  return r.scope && consistent(r.scope, ResultScope) ? { type: 'scope', text: scopeText(r.scope), citation: r.id, facts: [], evidence: null } : null;
 }
 
 /**
@@ -136,6 +153,6 @@ export function scopeStatement(r: ToolResult): VerifiedStatement | null {
  */
 export function supportedClaims(r: ToolResult): Claim[] {
   const facts = r.facts.map((f): Claim => ({ type: 'fact', result: r.id, fact: f.id }));
-  const ranks = rankable(r.facts).length >= 2 ? (['highest', 'lowest'] as const).map((order): Claim => ({ type: 'rank', result: r.id, order })) : [];
+  const ranks = rankable(r.facts).length >= 2 ? (['highest', 'lowest'] as const).filter((order) => r.ranking?.orders.includes(order) ?? true).map((order): Claim => ({ type: 'rank', result: r.id, order })) : [];
   return [...ranks, ...facts, ...r.trends.map((t): Claim => ({ type: 'trend', result: r.id, trend: t.id })), ...r.evidence.map((e): Claim => ({ type: 'quote', evidence: e.id }))];
 }

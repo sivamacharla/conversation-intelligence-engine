@@ -33,6 +33,7 @@
     "eval:gold": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:gold --check",
     "eval:heldout": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:gold --set heldout-v1 --check",
     "eval:report": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:report",
+    "eval:review": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:review",
     "eval:models": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:models",
     "benchmark:mock": "node scripts/run-with-env.mjs pnpm --filter @cie/worker benchmark",
     "build": "node scripts/run-with-env.mjs pnpm -r build",
@@ -47,7 +48,7 @@
     "tsx": "4.23.16",
     "typescript": "5.9.3",
     "typescript-eslint": "8.76.0",
-    "vitest": "3.2.7"
+    "vitest": "4.1.12"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

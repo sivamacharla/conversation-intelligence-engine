@@ -9,7 +9,7 @@ export default defineConfig({
     fileParallelism: false,
     // Lets memory measurements force a collection, so they count retained memory, not garbage.
     pool: 'forks',
-    poolOptions: { forks: { execArgv: ['--expose-gc'] } },
+    execArgv: ['--expose-gc'],
     testTimeout: 600_000,
     hookTimeout: 120_000,
   },

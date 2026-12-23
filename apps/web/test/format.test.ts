@@ -74,6 +74,9 @@ describe('job errors and action recovery', () => {
     expect(describeJobError('no_speech')).toBe('No speech was found in the recording.');
     expect(describeJobError('some_new_code')).toBe('Error: some new code.');
     expect(describeJobError('constructor')).toBe('Error: constructor.');
+    // Every reason a recording can end with, spelled as the server sends it.
+    const sent = ['empty_audio', 'unsupported_format', 'extension_mismatch', 'corrupted_audio', 'too_short', 'too_long', 'upload_missing', 'storage_unavailable', 'conversation_deleted', 'spending_limit', 'authorization_revoked', 'attempts_exhausted', 'worker_lost', 'internal_error', ...['no_speech', 'invalid_output', 'timeout', 'rate_limited', 'auth', 'unavailable', 'rejected'].map((k) => `transcription_${k}`)];
+    expect(sent.filter((code) => describeJobError(code).startsWith('Error:'))).toEqual([]);
   });
 
   const execution = (attempt: number, errorCode: string | null = null) => ({ status: 'running', attempt, result: null, errorCode });

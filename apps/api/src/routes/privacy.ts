@@ -1,7 +1,6 @@
-import { rm } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { AppError, Uuid } from '@cie/contracts';
-import { deleteConversation, deleteOrganization, exportOrganization, setRetention, type PrismaClient } from '@cie/db';
+import { deleteConversation, deleteOrganization, discardFile, exportOrganization, setRetention, type PrismaClient } from '@cie/db';
 import type { FastifyPluginCallback } from 'fastify';
 import { z } from 'zod';
 import { requirePermission, SESSION_COOKIE, sessionOf } from '../auth';
@@ -45,7 +44,9 @@ export const privacyRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config
     // Demo accounts are shared by everyone who opens the demo.
     if (config.demoLoginEnabled) throw new AppError('forbidden', 'Demo organizations cannot be deleted here.');
     const { storagePaths } = await deleteOrganization(prisma, s.organizationId, confirm);
-    await Promise.all(storagePaths.map((p) => rm(p, { force: true }).catch(() => undefined)));
+    const kept = (await Promise.all(storagePaths.map(discardFile))).filter((removed) => !removed).length;
+    // The workers' sweep removes them later (see sweepStoredFiles).
+    if (kept) request.log.warn({ files: kept }, 'stored files of a deleted organization could not be removed yet');
     // The audit trail went with the organization, so the fact of the deletion is kept in the server log.
     request.log.warn({ org: s.organizationSlug }, 'organization deleted by its administrator');
     reply.clearCookie(SESSION_COOKIE, cookieOptions(config));

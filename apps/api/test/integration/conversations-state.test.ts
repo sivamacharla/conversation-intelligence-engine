@@ -192,6 +192,7 @@ describe('fresh migration', () => {
       '20261226000200_accounts_and_retention',
       '20261226000300_audio_and_job_control',
       '20261226000400_search_and_analytics_indexes',
+      '20261227000000_deletion_markers',
     ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);
   });

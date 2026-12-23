@@ -119,6 +119,7 @@ export function RunDetailPage() {
                 ['Accepted', summary.accepted],
                 ['Needs review', summary.needsReview],
                 ['Failed', summary.failed],
+                ...(summary.deleted ? ([['Deleted since', summary.deleted]] as Array<[string, number]>) : []),
               ]}
             />
             <p className="muted small">

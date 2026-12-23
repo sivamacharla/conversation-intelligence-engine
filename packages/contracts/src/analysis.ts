@@ -70,6 +70,8 @@ export const RunSummaryDto = z.object({
   accepted: Count,
   needsReview: Count,
   failed: Count,
+  /** Deleted after the run was created, so not analysed and not counted. Missing in older summaries. */
+  deleted: Count.optional(),
   coverage: z.number().min(0).max(1),
   window: z.object({ from: Instant, to: Instant }).nullable(),
   /** False when the window is too short to compare halves; then no topic is marked emerging (E03). Summaries stored before this field existed read as false. */

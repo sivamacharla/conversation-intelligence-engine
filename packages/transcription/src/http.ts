@@ -1,10 +1,15 @@
-import { setVariables } from '@cie/contracts';
+import { readJson, ResponseTooLargeError, setVariables } from '@cie/contracts';
 import { z } from 'zod';
 import { finishTurns, TranscriptionError, type TranscribeRequest, type Transcription, type TranscriptionProvider } from './provider';
 
+/** More turns than any call within the length limit has. */
+export const MAX_TURNS = 20_000;
+/** A long call with word details is a few megabytes. */
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
 const Response = z.object({
   language: z.string().max(64).nullish(),
-  segments: z.array(z.object({ start: z.number().nonnegative(), end: z.number().nonnegative(), text: z.string(), speaker: z.string().max(32).nullish(), avg_logprob: z.number().nullish() })).max(20_000),
+  segments: z.array(z.object({ start: z.number().nonnegative(), end: z.number().nonnegative(), text: z.string(), speaker: z.string().max(32).nullish(), avg_logprob: z.number().nullish() })).max(MAX_TURNS),
 });
 
 export interface HttpTranscriptionConfig {
@@ -45,11 +50,12 @@ export class HttpTranscription implements TranscriptionProvider {
     try {
       const res = await fetch(`${this.baseUrl}/v1/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${this.config.apiKey}` }, body: form, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       status = res.status;
-      body = res.ok ? await res.json() : null;
+      body = res.ok ? await readJson(res, MAX_RESPONSE_BYTES) : null;
+      if (!res.ok) await res.body?.cancel().catch(() => undefined);
     } catch (error) {
       if (signal?.aborted) throw new TranscriptionError('aborted');
       if (timeout.aborted) throw new TranscriptionError('timeout');
-      throw new TranscriptionError(error instanceof SyntaxError ? 'invalid_output' : 'unavailable');
+      throw new TranscriptionError(error instanceof SyntaxError || error instanceof ResponseTooLargeError ? 'invalid_output' : 'unavailable');
     }
     if (status === 401 || status === 403) throw new TranscriptionError('auth');
     if (status === 429) throw new TranscriptionError('rate_limited');

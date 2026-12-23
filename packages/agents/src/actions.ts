@@ -36,6 +36,20 @@ export interface ValidatedProposal {
 /** Money is decided by people outside this system: no proposal may move or promise it. */
 const FINANCIAL = /\b(refund\w*|credit\w*|compensat\w*|reimburs\w*|chargeback\w*|waive\w*|discount\w*|free month)\b|[$€£]\s?\d|\b\d+(?:[.,]\d+)?\s?(?:usd|eur|gbp|dollars?)\b/i;
 
+/** This many words in a row, in the same order, are a quotation and not a coincidence. */
+const QUOTED_WORDS = 7;
+const wordsOf = (s: string) => s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether `text` repeats a stretch of `quote`, ignoring case and punctuation. A shorter quote counts as a whole from four words on. */
+function quotes(text: string, quote: string): boolean {
+  const words = wordsOf(quote);
+  const size = Math.min(QUOTED_WORDS, words.length);
+  if (size < 4) return false;
+  const haystack = ` ${wordsOf(text).join(' ')} `;
+  for (let i = 0; i + size <= words.length; i++) if (haystack.includes(` ${words.slice(i, i + size).join(' ')} `)) return true;
+  return false;
+}
+
 function textOf(payload: Record<string, unknown>): string[] {
   return Object.values(payload).filter((v): v is string => typeof v === 'string');
 }
@@ -59,6 +73,12 @@ export function validateProposal(insight: PlannerInsight, plan: { actionType: st
   const texts = [...textOf(payload), rationale];
   if (texts.some((t) => looksLikeInjection(t))) problems.push('instruction_like_text');
   if (texts.some((t) => FINANCIAL.test(t))) problems.push('financial_instruction');
+  if (insight.evidence.some((e) => texts.some((t) => quotes(t, e.quote)))) {
+    // A proposal outlives the conversation behind it, and a ticket may be read by people who were
+    // never meant to see it. So it says what to do, never what a customer said (P405). The text is
+    // dropped as well: a refused proposal is still stored.
+    return { actionType, payload: {}, rationale: '', problems: [...problems, 'quotes_customer'] };
+  }
   if (insight.evidence.length > 0 && insight.evidence.every((e) => e.suspect)) problems.push('evidence_only_from_suspected_injection');
   if (actionType === 'sales_coaching' && insight.topic && payload.focusTopic !== undefined && payload.focusTopic !== insight.topic) problems.push('focus_topic_mismatch');
   return { actionType, payload, rationale, problems };

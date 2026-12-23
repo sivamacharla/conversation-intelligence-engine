@@ -185,7 +185,7 @@ export async function windowCells(tx: Prisma.TransactionClient, f: AnalyticsFilt
 export type Measure = Exclude<keyof Cell, 'topic' | 'label' | 'product' | 'region' | 'week'>;
 export const sum = (cells: Cell[], m: Measure) => cells.reduce((n, c) => n + c[m], 0);
 
-function groupBy(cells: Cell[], key: (c: Cell) => string): Map<string, Cell[]> {
+export function groupBy(cells: Cell[], key: (c: Cell) => string): Map<string, Cell[]> {
   const out = new Map<string, Cell[]>();
   for (const c of cells) {
     const k = key(c);

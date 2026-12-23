@@ -1,7 +1,11 @@
+import { readJson, ResponseTooLargeError } from '@cie/contracts';
 import { z } from 'zod';
 import { errorFromStatus, ProviderError } from './errors';
 import { abortKind, parseStructured, timeoutSignal } from './json';
-import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
+import { normalizeUsage, reservationTokens, type GenerateRequest, type GenerateResult, type LlmProvider } from './types';
+
+/** Far more than the largest answer this project asks for (2,000 tokens). */
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export interface OpenAIConfig {
   apiKey: string;
@@ -61,17 +65,17 @@ export class OpenAIProvider implements LlmProvider {
     }
     let body: ChatCompletion;
     try {
-      body = (await res.json()) as ChatCompletion;
-    } catch {
+      body = (await readJson(res, MAX_RESPONSE_BYTES)) as ChatCompletion;
+    } catch (error) {
       if (signal.aborted) throw new ProviderError(abortKind(request.signal), { provider: 'openai' });
-      throw new ProviderError('invalid_output', { provider: 'openai', issues: ['response body is not JSON'] });
+      throw new ProviderError('invalid_output', { provider: 'openai', issues: [error instanceof ResponseTooLargeError ? 'response is too large' : 'response body is not JSON'] });
     }
     const choice = body.choices?.[0];
     const text = choice?.message?.content ?? '';
     // Reported counts are used only when they are sane; otherwise a conservative estimate (E05).
     const usage = normalizeUsage(
       body.usage ? { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens, estimated: false } : null,
-      { inputTokens: estimateTokens(request.messages.map((m) => m.content).join('\n')), outputTokens: request.maxOutputTokens },
+      { inputTokens: reservationTokens(request), outputTokens: request.maxOutputTokens },
     );
     // The request was processed: failures from here on carry its usage, so the budget charges it.
     if (choice?.message?.refusal) throw new ProviderError('invalid_output', { provider: 'openai', issues: ['model refused'], usage });

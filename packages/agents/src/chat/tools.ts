@@ -1,4 +1,4 @@
-import type { Fact, ResultScope, TrendFact } from '@cie/contracts';
+import type { Fact, Ranking, ResultScope, TrendFact } from '@cie/contracts';
 import { z } from 'zod';
 
 /**
@@ -59,6 +59,8 @@ export interface ToolResult {
   /** The only numbers an answer may use, each with its metric, subject, period and denominator. */
   facts: Fact[];
   trends: TrendFact[];
+  /** Set when `facts` lists only some of the groups: how many were compared, and which ends of the ranking the list kept (P412). */
+  ranking?: Ranking;
   /** Example quotes. How many were returned is a display limit, not a statistic, so it is never a fact (M310). */
   evidence: EvidenceItem[];
   /** True when nothing in the result reaches the minimum support or the result is empty. */

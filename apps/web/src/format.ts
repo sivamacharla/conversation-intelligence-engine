@@ -188,7 +188,13 @@ const JOB_ERRORS: Record<string, string> = {
   too_long: 'The recording is longer than the limit.',
   too_short: 'The recording is too short.',
   no_speech: 'No speech was found in the recording.',
-  budget_exceeded: 'The spending limit does not allow this.',
+  spending_limit: 'The spending limit does not allow this.',
+  upload_missing: 'The uploaded file no longer exists. Upload it again.',
+  storage_unavailable: 'The upload storage could not be reached.',
+  conversation_deleted: 'The conversation was deleted while it was being processed.',
+  authorization_revoked: 'The person who uploaded this no longer has access.',
+  attempts_exhausted: 'Processing failed several times and was stopped.',
+  internal_error: 'Something went wrong while processing this.',
   worker_lost: 'The worker stopped before it finished.',
   timeout: 'Processing took too long.',
   rate_limited: 'The transcription service is busy.',
@@ -197,8 +203,11 @@ const JOB_ERRORS: Record<string, string> = {
   invalid_output: 'The transcription service sent an unusable answer.',
   rejected: 'The transcription service refused the recording.',
 };
-/** Why a background job failed, in words. */
-export const describeJobError = (code: string): string => (Object.hasOwn(JOB_ERRORS, code) ? JOB_ERRORS[code]! : `Error: ${code.replaceAll('_', ' ')}.`);
+/** Why a background job failed, in words. Failures of the transcription service arrive as "transcription_" and its reason. */
+export function describeJobError(code: string): string {
+  const reason = code.replace(/^transcription_/, '');
+  return Object.hasOwn(JOB_ERRORS, reason) ? JOB_ERRORS[reason]! : `Error: ${code.replaceAll('_', ' ')}.`;
+}
 
 export type AnswerPart = { kind: 'text'; value: string } | { kind: 'cite'; id: string };
 

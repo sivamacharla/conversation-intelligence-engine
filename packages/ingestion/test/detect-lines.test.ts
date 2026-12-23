@@ -37,9 +37,9 @@ describe('detectFormat', () => {
     if (!result.ok) expect(result.code).toBe(code);
   });
 
-  it('explains that audio is planned, not silently ignored', () => {
+  it('says where recordings go instead of ignoring them', () => {
     const result = detectFormat(Buffer.from('x'), 'call.wav');
-    expect(!result.ok && result.message).toMatch(/milestone 4/);
+    expect(!result.ok && result.message).toMatch(/recording, not a transcript/);
   });
 });
 

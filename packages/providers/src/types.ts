@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 
 export type ProviderName = 'mock' | 'openai' | 'bedrock';
 
@@ -46,6 +46,13 @@ export interface LlmProvider {
 }
 
 /**
+ * The most tokens one call can be charged on either side. No model accepts or writes this many, so a
+ * larger count is a broken report. It is charged at this size (N405): enough to close any budget,
+ * and small enough for the database's counters.
+ */
+export const MAX_TOKENS_PER_CALL = 50_000_000;
+
+/**
  * Makes reported usage safe to add up (E05). Each count must be a finite, non-negative number; a
  * fraction rounds up. Anything else (negative, NaN, infinite, not a number, missing) is replaced by
  * the fallback, which callers set to the worst case they reserved, and the result is marked
@@ -55,12 +62,12 @@ export function normalizeUsage(raw: unknown, fallback: { inputTokens: number; ou
   const r = (raw ?? {}) as Partial<Record<'inputTokens' | 'outputTokens' | 'estimated', unknown>>;
   let estimated = r.estimated === true;
   const pick = (value: unknown, alt: number): number => {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER) {
-      if (!Number.isInteger(value)) estimated = true;
-      return Math.ceil(value);
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      if (!Number.isInteger(value) || value > MAX_TOKENS_PER_CALL) estimated = true;
+      return Math.min(MAX_TOKENS_PER_CALL, Math.ceil(value));
     }
     estimated = true;
-    return Math.max(0, Math.ceil(Number.isFinite(alt) ? alt : 0));
+    return Math.min(MAX_TOKENS_PER_CALL, Math.max(0, Math.ceil(Number.isFinite(alt) ? alt : 0)));
   };
   const inputTokens = pick(r.inputTokens, fallback.inputTokens);
   const outputTokens = pick(r.outputTokens, fallback.outputTokens);
@@ -81,4 +88,38 @@ export function estimateTokens(text: string): number {
     else other++;
   }
   return Math.ceil(ascii / 4) + other;
+}
+
+const schemaText = new WeakMap<z.ZodType, string>();
+
+/**
+ * The input tokens to reserve for a request (N405). estimateTokens is an average, and an average is
+ * exceeded half the time; a reservation has to be a ceiling. So this counts everything that is sent,
+ * the output schema included, and counts it densely: ids, digits and punctuation split into far more
+ * tokens than words do. The part that was not needed is given back as soon as the call returns.
+ */
+export function reservationTokens(request: Pick<GenerateRequest<unknown>, 'messages' | 'schema' | 'schemaName'>): number {
+  let schema = schemaText.get(request.schema);
+  if (schema === undefined) {
+    try {
+      schema = JSON.stringify(z.toJSONSchema(request.schema));
+    } catch {
+      // Not expressible as JSON Schema: a paid adapter cannot send it either.
+      schema = '';
+    }
+    schemaText.set(request.schema, schema);
+  }
+  let words = 0;
+  let dense = 0;
+  let other = 0;
+  for (const text of [...request.messages.map((m) => m.content), schema, request.schemaName]) {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x80) other++;
+      else if (c === 32 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) words++;
+      else dense++;
+    }
+  }
+  // Roles and separators around each message, and around the schema.
+  return Math.ceil(words / 3) + dense + 2 * other + 8 * (request.messages.length + 1);
 }

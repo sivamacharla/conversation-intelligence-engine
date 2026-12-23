@@ -1,5 +1,5 @@
 import { ProviderError, type ProviderErrorKind } from './errors';
-import { estimateTokens, normalizeUsage, type GenerateRequest, type GenerateResult, type LlmProvider, type Usage } from './types';
+import { normalizeUsage, reservationTokens, type GenerateRequest, type GenerateResult, type LlmProvider, type Usage } from './types';
 
 /** Limits for one run. Every limit is checked before a call is sent, against its worst case. */
 export interface Budget {
@@ -17,11 +17,11 @@ export interface BudgetUsage {
   requests: number;
   inputTokens: number;
   outputTokens: number;
-  /** null once a model without a configured price was used (cost then unknown). */
+  /** null once a call was made whose cost is not known (no price, or not a number). */
   costUsd: number | null;
 }
 
-/** Refusals that never reach the model: nothing to charge but the request. */
+/** Refusals that never reach the model: nothing to charge but the request. Everything else may have been processed. */
 const REFUSED: ReadonlySet<ProviderErrorKind> = new Set(['rate_limited', 'auth', 'invalid_request', 'model_unavailable', 'context_too_large', 'budget_exceeded']);
 
 export interface ChargeableFailure {
@@ -33,13 +33,16 @@ export interface ChargeableFailure {
 /**
  * What one finished request costs in tokens:
  * - reported usage, sanitised with the worst case as fallback (E05);
- * - nothing for a request the provider refused, or answered with an error response;
- * - the worst case that was held when no answer arrived (timeout, dropped connection, cancellation
- *   in flight, unknown error), because the provider may have processed and billed it.
+ * - nothing for a request the provider refused before running the model (bad request, credentials,
+ *   unknown model, too large, rate limited);
+ * - the worst case that was held for everything else: no answer (timeout, dropped connection,
+ *   cancellation in flight) and any server error, HTTP 500 included (N408). A server error does not
+ *   say whether the model had already run, so the call may be on the bill. Too much charged only
+ *   stops work early; too little would let a limit be passed without anyone noticing.
  */
 export function chargeFor(usage: Usage | null | undefined, failure: ChargeableFailure | undefined, worstCase: { inputTokens: number; outputTokens: number }): Usage {
   if (usage) return normalizeUsage(usage, worstCase);
-  if (failure && (REFUSED.has(failure.kind) || failure.status !== undefined)) return { inputTokens: 0, outputTokens: 0, estimated: true };
+  if (failure && REFUSED.has(failure.kind)) return { inputTokens: 0, outputTokens: 0, estimated: true };
   return normalizeUsage(null, worstCase);
 }
 
@@ -56,9 +59,13 @@ export function priceOf(prices: PriceTable, model: string): { inputPerMTok: numb
   return price && isPrice(price.inputPerMTok) && isPrice(price.outputPerMTok) ? { inputPerMTok: price.inputPerMTok, outputPerMTok: price.outputPerMTok } : null;
 }
 
+/** What a call costs, or null when that is not known: no price, or an amount that is not a number. */
 export function costOf(prices: PriceTable, model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
   const price = priceOf(prices, model);
-  return price ? (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000 : null;
+  if (!price) return null;
+  const cost = (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) / 1_000_000;
+  // Infinity or NaN is not a cost (N407). As null it is refused wherever a cost limit applies.
+  return Number.isFinite(cost) && cost >= 0 ? cost : null;
 }
 
 /**
@@ -73,10 +80,19 @@ export function reservationSize(estimatedInput: number, maxOutput: number): { in
   return { inputTokens: Math.ceil(estimatedInput), outputTokens: Math.ceil(maxOutput) };
 }
 
-/** Limits must be finite and non-negative. A limit that is not a number would never be reached. */
+const MANDATORY = ['maxRequests', 'maxInputTokens', 'maxOutputTokens'] as const;
+
+/**
+ * Limits must be finite and non-negative. A limit that is not a number would never be reached, and a
+ * missing one would not limit anything (N406), so the three mandatory limits must be there. An
+ * unknown name is refused too: it is a limit somebody meant to set.
+ */
 export function assertBudget(budget: Budget): void {
-  for (const [name, value] of Object.entries(budget)) {
-    if (value === undefined) continue;
+  if (typeof budget !== 'object' || budget === null) throw new RangeError('a budget is required');
+  for (const name of MANDATORY) if (budget[name] === undefined) throw new RangeError(`budget limit ${name} is missing`);
+  for (const [name, value] of Object.entries(budget) as Array<[string, unknown]>) {
+    if (name !== 'maxCostUsd' && !(MANDATORY as readonly string[]).includes(name)) throw new RangeError(`unknown budget limit ${name}`);
+    if (name === 'maxCostUsd' && value === undefined) continue;
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`budget limit ${name} must be a finite, non-negative number`);
   }
 }
@@ -194,8 +210,7 @@ export function withBudget(provider: LlmProvider, gate: BudgetGate): LlmProvider
     async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
       // A request that is already cancelled holds nothing and reaches no provider (E06).
       if (request.signal?.aborted) throw new ProviderError('aborted', { provider: provider.name });
-      const estimated = estimateTokens(request.messages.map((m) => m.content).join('\n'));
-      const hold = await gate.hold(provider.model, estimated, request.maxOutputTokens);
+      const hold = await gate.hold(provider.model, reservationTokens(request), request.maxOutputTokens);
       // Reserving can take time (a database gate). A request cancelled meanwhile is never sent, so
       // the provider cannot bill it and nothing is charged (M313).
       if (request.signal?.aborted) {

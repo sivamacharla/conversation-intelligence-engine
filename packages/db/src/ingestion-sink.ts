@@ -10,6 +10,7 @@ import {
 } from '@cie/ingestion';
 import { sqlStateOf } from '@cie/observability';
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { deletedSince } from './deletion';
 
 const SEGMENT_INSERT_BATCH = 2_000;
 const PREVIEW_CODE_POINTS = 200;
@@ -59,6 +60,8 @@ export interface SinkOptions {
   organizationId: string;
   batchId: string;
   guard?: UploaderGuard;
+  /** When this upload was first received. A conversation deleted since then is not stored again (P408). */
+  receivedAt: Date;
   /** Read at each commit and stored with the counters, so a recovery can be checked against it. */
   received?: () => ReceivedFingerprint;
   maxAttempts?: number;
@@ -184,6 +187,13 @@ export function createPrismaIngestionSink(prisma: PrismaClient, options: SinkOpt
                 select: { id: true, externalId: true },
               });
               const insertedIds = new Map(inserted.map((row) => [row.externalId, row.id]));
+              // Looked up after the insert: it waits for a deletion of the same conversation that is
+              // still running, and then the deletion's marker is visible here.
+              const deleted = await deletedSince(tx, organizationId, [...insertedIds.keys()], options.receivedAt);
+              if (deleted.size) {
+                await tx.conversation.deleteMany({ where: { organizationId, id: { in: [...deleted].map((e) => insertedIds.get(e)!) } } });
+                for (const e of deleted) insertedIds.delete(e);
+              }
 
               const segments: Prisma.TranscriptSegmentCreateManyInput[] = [];
               for (const record of ordered) {
@@ -212,7 +222,9 @@ export function createPrismaIngestionSink(prisma: PrismaClient, options: SinkOpt
 
               let duplicates = 0;
               const conflicts: RowRejection[] = [];
-              const notInserted = ordered.filter((r) => !insertedIds.has(r.externalId));
+              // Without the external id: it belongs to something that was deleted. The row number finds it.
+              for (const r of ordered) if (deleted.has(r.externalId)) conflicts.push({ rowNumber: r.rowNumber, externalId: null, code: 'conversation_deleted', field: null, message: 'this conversation was deleted while the upload was being processed' });
+              const notInserted = ordered.filter((r) => !insertedIds.has(r.externalId) && !deleted.has(r.externalId));
               if (notInserted.length) {
                 const existing = await tx.conversation.findMany({
                   where: { organizationId, externalId: { in: notInserted.map((r) => r.externalId) } },

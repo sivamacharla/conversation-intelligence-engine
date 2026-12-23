@@ -87,14 +87,16 @@ describe('settling', () => {
     await (await gate().hold('m', 500, 500)).settle('m', null, { kind: 'aborted' });
     expect((await usage()).day.costUsd).toBe(2);
   });
-  it('a reservation left by a dead process stays counted, then settles at its worst case exactly once', async () => {
+  it('a reservation left by a dead process stays counted, then settles at its worst case exactly once, until the call reports after all', async () => {
     await limit(10, 10);
     const abandoned = await gate({ ttlMs: -1 }).hold('m', 500, 500);
     expect((await usage()).held.calls).toBe(1);
     const swept = await Promise.all(Array.from({ length: 6 }, () => expireReservations(db())));
     expect(swept.reduce((a, b) => a + b, 0)).toBe(1);
-    await abandoned.settle('m', { inputTokens: 1, outputTokens: 1, estimated: false });
     expect(await usage()).toMatchObject({ day: { requests: 1, costUsd: 1 }, held: { calls: 0 } });
+    // The process was only slow. What it really used replaces the assumption (P411; before, it was ignored).
+    await abandoned.settle('m', { inputTokens: 1, outputTokens: 1, estimated: false });
+    expect(await usage()).toMatchObject({ day: { requests: 1, costUsd: 0.002 }, held: { calls: 0 } });
   });
   it('when the second of two gates refuses, the first gets its reservation back', async () => {
     await limit(0.5, 0.5);

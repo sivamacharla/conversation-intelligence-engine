@@ -67,5 +67,36 @@ export function finishTurns(raw: ReadonlyArray<Omit<Turn, 'overlaps'>>, duration
     })
     .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
   if (!turns.length) throw new TranscriptionError('no_speech');
-  return turns.map((t, i) => ({ ...t, overlaps: turns.some((o, j) => i !== j && o.speaker !== t.speaker && o.startMs < t.endMs && t.startMs < o.endMs) }));
+  const overlapping = overlaps(turns);
+  return turns.map((t, i) => ({ ...t, overlaps: overlapping[i]! }));
+}
+
+/**
+ * Which turns overlap a turn of another speaker (o.start < t.end and t.start < o.end). `turns` is in
+ * order of start, then end. Two passes, so the 20,000 turns a provider may send take milliseconds:
+ * comparing every pair took seconds, during which the worker could not renew its lease (P414).
+ */
+function overlaps(turns: ReadonlyArray<Pick<Turn, 'speaker' | 'startMs' | 'endMs'>>): boolean[] {
+  const out = turns.map(() => false);
+  // Forwards: does an earlier turn of someone else end after this one starts? The latest end so far,
+  // and the latest end among everybody but that speaker.
+  let last = { speaker: '', endMs: -1 };
+  let other = { speaker: '', endMs: -1 };
+  turns.forEach((t, i) => {
+    if ((last.speaker === t.speaker ? other : last).endMs > t.startMs) out[i] = true;
+    if (t.speaker === last.speaker) last = { speaker: t.speaker, endMs: Math.max(last.endMs, t.endMs) };
+    else if (t.endMs > last.endMs) [last, other] = [{ speaker: t.speaker, endMs: t.endMs }, last];
+    else if (t.endMs > other.endMs) other = { speaker: t.speaker, endMs: t.endMs };
+  });
+  // Backwards: does the next turn of someone else start before this one ends?
+  let following: (typeof turns)[number] | null = null;
+  let differing: (typeof turns)[number] | null = null;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i]!;
+    const o: (typeof turns)[number] | null = following?.speaker === t.speaker ? differing : following;
+    if (o && o.startMs < t.endMs) out[i] = true;
+    if (following && following.speaker !== t.speaker) differing = following;
+    following = t;
+  }
+  return out;
 }
