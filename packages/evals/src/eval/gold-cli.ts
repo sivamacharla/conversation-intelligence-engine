@@ -6,7 +6,7 @@ import { checkGoldReport, GoldManifest, runGoldEval } from './gold';
 
 const { values } = parseArgs({
   options: {
-    /** gold-v2 (development), heldout-v1 (reporting only) or gold-v1 (the first 33 cases, for comparison). */
+    /** gold-v2 (development), heldout-v1 and review-v1 (reporting only) or gold-v1 (the first 33 cases, for comparison). */
     set: { type: 'string', default: 'gold-v2' },
     out: { type: 'string', default: '../../eval-results' },
     check: { type: 'boolean', default: false },
@@ -40,7 +40,7 @@ print(`topic accuracy ${ci(m.topicAccuracy)}`);
 print(`semantic correctness, all labels right ${ci(m.semanticCorrectness)} · false positives ${m.falsePositives}`);
 for (const [name, f] of Object.entries(m.fields)) print(`${name.padEnd(10)} precision ${pct(f.precision)} recall ${pct(f.recall)} F1 ${pct(f.f1)} · abstention ${pct(f.abstentionAccuracy)} (${f.abstainedCorrectly}/${f.shouldAbstain})`);
 print(`micro      precision ${pct(m.micro.precision)} recall ${pct(m.micro.recall)} F1 ${pct(m.micro.f1)} · abstention ${pct(m.micro.abstentionAccuracy)}`);
-print(`grounding ${pct(m.grounding.rate)} (${m.grounding.grounded}/${m.grounding.spans}) · hallucination ${pct(m.hallucinationRate.rate)} (${m.hallucinationRate.hallucinated}/${m.hallucinationRate.accepted}) · unsupported ${pct(m.unsupportedClaimRate.rate)} · accepted-from-injection ${m.acceptedFromInjectionOnly} · injection flagged ${m.injectionFlagged.flagged}/${m.injectionFlagged.cases}`);
+print(`grounding ${pct(m.grounding.rate)} (${m.grounding.grounded}/${m.grounding.spans}) · accepted but wrong ${pct(m.wrongRate.rate)} (${m.wrongRate.wrong}/${m.wrongRate.accepted}), of which hallucinated ${m.hallucinationRate.hallucinated} · unsupported ${pct(m.unsupportedClaimRate.rate)} · accepted-from-injection ${m.acceptedFromInjectionOnly} · injection flagged ${m.injectionFlagged.flagged}/${m.injectionFlagged.cases}`);
 for (const [cat, c] of Object.entries(report.byCategory)) print(`  ${cat.padEnd(22)} topic ${c.topicCorrect}/${c.cases} · tp ${c.tp} fp ${c.fp} fn ${c.fn}`);
 print(`usage: ${report.usage.calls} calls (${report.usage.failed} failed), ${report.usage.inputTokens} in / ${report.usage.outputTokens} out${report.usage.estimated ? ' (estimated)' : ''}, latency p50 ${report.usage.latencyMs.p50} ms p95 ${report.usage.latencyMs.p95} ms`);
 const claims = runClaimsEval('../../fixtures/gold/claims-v1.jsonl');

@@ -8,6 +8,7 @@ would give. Every name, number and company in them is fictional.
 | `gold-v1.jsonl` | 33 | Development. Kept unchanged so results stay comparable |
 | `gold-v2.jsonl` | 73 | Development: gold-v1 plus 40 new cases |
 | `heldout-v1.jsonl` | 42 | Held out. Never used to change rules or prompts |
+| `review-v1.jsonl` | 48 | For people to label. Longer, more ordinary calls; every label names the turns that support it. Never used to change rules or prompts |
 | `claims-v1.jsonl` | 54 | Statements about query results: 48 unsupported, 6 true but in other words. Tests the chat answer checker |
 
 Categories: conflicting claims, sarcasm, negation, multiple products, unresolved complaints,
@@ -28,8 +29,8 @@ tuned for? Looking at its individual cases to fix a rule or prompt ends that. So
   rules and, for comparison, with the rules from before.
 - When it has been used to make decisions, retire it into the development set and write a new one.
 
-**Its limits:** the same AI assistant wrote both sets and the mock's rules, so the held-out set is
-not independent of its author. Only labels and conversations from other people would fix that.
+**Its limits:** the same AI assistant wrote all sets and the mock's rules, so none of them is
+independent of its author. Only labels and conversations from other people would fix that.
 
 ## Review status: not reviewed by a person
 
@@ -37,7 +38,31 @@ An AI assistant drafted the labels. **No person has reviewed them.** Each manife
 (`review.status: "unreviewed"`), and every report and the Quality page show it. Do not describe results
 on these sets as human-validated until the review below is done.
 
-### How to review
+### Two people, blind
+
+`review-v1` was made for this. The sheets contain the conversations in a shuffled order and nothing else: no drafted
+labels, no categories, no reasons.
+
+```
+pnpm eval:review sheet                                   # one CSV per reviewer, in eval-results/review
+pnpm eval:review compare --a anna.csv --b ben.csv        # agreement (with Cohen's kappa) and what to settle
+pnpm eval:review apply --final final.csv --reviewers "Anna Example, Ben Example"
+```
+
+1. Each reviewer fills in a sheet alone: `topic`, `sentiment`, `resolution`, `urgency`, `product`. Write `none`
+   when the conversation does not say. An empty cell is refused, because it could mean either.
+2. `compare` shows how often they agree beyond chance, and how often each agrees with the draft. Below a kappa
+   of about 0.6 on a field, its definition is unclear: talk about the definition, not only the cases.
+3. They settle the differences and save one final sheet. `apply` writes the labels and marks the set as
+   reviewed by the two people named. It refuses fewer than two names, and names of AI tools.
+
+**Definitions.** *Topic*: why the customer got in touch, not everything that was mentioned. *Sentiment*: a feeling
+the customer puts into words; politeness is not one, sarcasm means its opposite. *Resolution*: how things stand
+when the call ends. A promise is not a resolution; if customer and agent disagree, the later first-hand
+account counts. *Urgency*: only what the customer says about time. *Product*: named or clear from the
+description; a login or a bill alone names none.
+
+### Reviewing the older sets
 
 For each line:
 
@@ -61,12 +86,30 @@ independent reviewers, who report how often they agreed before discussing, are b
 pnpm eval:gold        # gold-v2, mock provider, never spends money
 pnpm eval:heldout     # heldout-v1, mock provider
 pnpm eval:report      # all sets; writes docs/evaluation/RESULTS.md and the data behind the Quality page
-pnpm eval:models      # compares models. Without --approve-spend-usd it only prints the highest possible cost
+pnpm eval:models      # compares models on review-v1. Without --approve-spend-usd it only prints what it could cost
 ```
 
 Mock results show how the pipeline, validators and critic behave on hard cases, not how well a
 language model would do. **No real model has been measured.** `eval:models` needs a configured
-provider, prices and an explicit spending cap, and stops before the cap would be passed.
+provider, prices and an explicit spending cap, and stops before the cap would be passed. Start with
+`--limit 8`. Every answer is kept in `eval-results/model-runs`, so a run that stops is continued by the same
+command and nothing is paid for twice.
+
+## What is measured
+
+| Measure | Meaning |
+| --- | --- |
+| All labels right | Topic and all four fields, abstentions included |
+| Precision, recall, F1 | Per field, for the topic, and together. Only accepted values count as claims |
+| Accepted but wrong | Every accepted value that differs from the label |
+| Hallucinated | The part of those where the conversation says nothing at all |
+| Abstains when it should; says nothing although it should not | The two ways of being silent |
+| Quotes that exist | Exact text of the cited turn. Enforced by code, so it should be 100% |
+| Right claims that quote a supporting turn | Whether the quote is the right one (sets with marked turns) |
+| Tokens, latency, reservations | As the provider reports them, per step and call, and how well the reservations covered them |
+
+A case the model cannot answer counts as wrong everywhere. Tokens the provider did not report are estimated and
+marked as such.
 
 `--check` fails only on safety rules (quotes that do not exist, accepted claims without evidence or
 resting only on injected text, failed calls). Accuracy is reported, never gated, so the numbers

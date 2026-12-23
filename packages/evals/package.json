@@ -13,7 +13,8 @@
     "eval": "tsx src/eval/cli.ts",
     "eval:gold": "tsx src/eval/gold-cli.ts",
     "eval:models": "tsx src/eval/compare-cli.ts",
-    "eval:report": "tsx src/eval/report-cli.ts"
+    "eval:report": "tsx src/eval/report-cli.ts",
+    "eval:review": "tsx src/eval/review-cli.ts"
   },
   "dependencies": {
     "@cie/agents": "workspace:*",
