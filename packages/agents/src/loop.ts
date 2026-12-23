@@ -1,5 +1,5 @@
 import { criticAgent, type CriticInput, type CriticReason, type Verdicts } from './agents/critic';
-import { extractionAgent, type ExtractionDraft, type FieldResult, type FieldReview, type TopicClaim } from './agents/extraction';
+import { extractionAgent, MAX_PRODUCTS, type ExtractionDraft, type FieldResult, type FieldReview, type TopicClaim } from './agents/extraction';
 import { runAgent, type AgentContext } from './runtime/agent';
 import { CLAIM_FIELDS, EXTRACTION_FIELDS, UNKNOWN_TOPIC, type ClaimField, type ConversationView, type Evidence, type ExtractionField, type TaxonomyTopic } from './schemas';
 import type { Problem } from './validators';
@@ -59,17 +59,18 @@ export async function extractWithCritic(
   conversation: ConversationView,
   taxonomy: TaxonomyTopic[],
   ctx: AgentContext,
-  options: { maxRounds?: number } = {},
+  options: { maxRounds?: number; products?: readonly string[] } = {},
 ): Promise<ExtractionRecord> {
   const maxRounds = Math.min(3, Math.max(0, options.maxRounds ?? 1));
-  const first = await runAgent(extractionAgent, { conversation, taxonomy, feedback: [] }, ctx);
+  const products = (options.products ?? []).slice(0, MAX_PRODUCTS);
+  const first = await runAgent(extractionAgent, { conversation, taxonomy, products, feedback: [] }, ctx);
   let draft = first.result;
   const problems = [...first.problems];
   let calls = first.calls;
   let verdicts: Verdicts = {};
   const firstClaims = claimsOf(draft);
   if (Object.keys(firstClaims).length) {
-    const review = await runAgent(criticAgent, { conversation, claims: firstClaims }, ctx);
+    const review = await runAgent(criticAgent, { conversation, claims: firstClaims, taxonomy }, ctx);
     verdicts = review.result;
     calls += review.calls;
     problems.push(...review.problems);
@@ -83,7 +84,8 @@ export async function extractWithCritic(
       const reason = verdicts[field]!.reason;
       return { field, reason: reason === 'no_verdict' || reason === 'conflicting_verdicts' ? ('insufficient_evidence' as const) : reason };
     });
-    const next = await runAgent(extractionAgent, { conversation, taxonomy, feedback }, ctx);
+    // Only what the critic rejected is asked again, so a stronger model can be paid for just these.
+    const next = await runAgent(extractionAgent, { conversation, taxonomy, products, feedback }, { ...ctx, route: 'extraction.revise' });
     calls += next.calls;
     problems.push(...next.problems);
     const redo = new Set<ClaimField>(failed);
@@ -93,7 +95,7 @@ export async function extractWithCritic(
     for (const f of failed) delete verdicts[f];
     const claims = claimsOf(draft, redo);
     if (Object.keys(claims).length) {
-      const review = await runAgent(criticAgent, { conversation, claims }, ctx);
+      const review = await runAgent(criticAgent, { conversation, claims, taxonomy }, ctx);
       calls += review.calls;
       problems.push(...review.problems);
       verdicts = { ...verdicts, ...review.result };

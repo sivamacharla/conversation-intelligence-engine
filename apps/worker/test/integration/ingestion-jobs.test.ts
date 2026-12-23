@@ -50,7 +50,7 @@ afterAll(async () => {
 describe('ingestion jobs in the worker', () => {
   it('ingests a stored upload in a span that continues the request trace, then removes the file', async () => {
     const j = await job(250, 'trace', `00-${TRACE}-${PARENT}-01`);
-    workers.push(await startTestWorker(testConfig()));
+    workers.push(await startTestWorker(testConfig({ INGEST_STORAGE_DIR: dir })));
     await waitFor('job', async () => (await status(j.id)) === 'completed');
     expect(await db().conversation.count({ where: { organizationId: harbor.organizationId, externalId: { startsWith: 'trace-' } } })).toBe(250);
     const row = await db().ingestionJob.findUniqueOrThrow({ where: { id: j.id } });
@@ -66,7 +66,7 @@ describe('ingestion jobs in the worker', () => {
     await db().outboxEvent.updateMany({ data: { publishedAt: new Date() } });
     // As if a worker claimed it and stopped: running, attempt counted, heartbeat long gone.
     await db().$executeRaw`UPDATE ingestion_jobs SET status = 'running', attempts = 1, updated_at = now() - interval '1 hour' WHERE id = ${j.id}::uuid`;
-    const w = await startTestWorker(testConfig({ ORPHAN_AFTER_MS: '60000' }));
+    const w = await startTestWorker(testConfig({ INGEST_STORAGE_DIR: dir, ORPHAN_AFTER_MS: '60000' }));
     workers.push(w);
     expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 1, reannounced: 0, exhausted: 0 });
     await waitFor('job', async () => (await status(j.id)) === 'completed');
@@ -79,7 +79,7 @@ describe('ingestion jobs in the worker', () => {
     const j = await job(10, 'lost');
     await db().outboxEvent.updateMany({ data: { publishedAt: new Date() } });
     await db().$executeRaw`UPDATE ingestion_jobs SET updated_at = now() - interval '1 hour' WHERE id = ${j.id}::uuid`;
-    const w = await startTestWorker(testConfig({ ORPHAN_AFTER_MS: '60000' }));
+    const w = await startTestWorker(testConfig({ INGEST_STORAGE_DIR: dir, ORPHAN_AFTER_MS: '60000' }));
     workers.push(w);
     expect((await w.reconcileOnce()).ingestionJobs).toEqual({ requeued: 0, reannounced: 1, exhausted: 0 });
     await waitFor('job', async () => (await status(j.id)) === 'completed');
@@ -92,7 +92,7 @@ describe('ingestion jobs in the worker', () => {
     const row = await db().ingestionJob.findUniqueOrThrow({ where: { id: j.id } });
     const { rmSync } = await import('node:fs');
     rmSync(row.storagePath);
-    workers.push(await startTestWorker(testConfig()));
+    workers.push(await startTestWorker(testConfig({ INGEST_STORAGE_DIR: dir })));
     await waitFor('job to fail', async () => (await status(j.id)) === 'failed', 60_000);
     expect(await db().ingestionJob.findUniqueOrThrow({ where: { id: j.id } })).toMatchObject({ attempts: 1, errorCode: 'upload_missing' });
     // The worker is still alive and takes the next job.

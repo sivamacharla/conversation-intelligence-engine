@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { AppError, Uuid } from '@cie/contracts';
-import { deleteConversation, deleteOrganization, discardFile, exportOrganization, setRetention, type PrismaClient } from '@cie/db';
+import { deleteConversation, deleteOrganization, discardUpload, exportOrganization, setRetention, type PrismaClient } from '@cie/db';
+import type { ObjectStore } from '@cie/storage';
 import type { FastifyPluginCallback } from 'fastify';
 import { z } from 'zod';
 import { requirePermission, SESSION_COOKIE, sessionOf } from '../auth';
@@ -8,7 +9,7 @@ import type { AppConfig } from '../config';
 import { cookieOptions } from './auth';
 
 /** Retention, export and deletion of an organization's data. Administrators only; every action is audited. */
-export const privacyRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config: AppConfig }> = (app, { prisma, config }, done) => {
+export const privacyRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config: AppConfig; store: ObjectStore }> = (app, { prisma, config, store }, done) => {
   const manage = requirePermission('data:manage');
   const strict = { rateLimit: { max: 5, timeWindow: '1 minute' } };
 
@@ -44,7 +45,7 @@ export const privacyRoutes: FastifyPluginCallback<{ prisma: PrismaClient; config
     // Demo accounts are shared by everyone who opens the demo.
     if (config.demoLoginEnabled) throw new AppError('forbidden', 'Demo organizations cannot be deleted here.');
     const { storagePaths } = await deleteOrganization(prisma, s.organizationId, confirm);
-    const kept = (await Promise.all(storagePaths.map(discardFile))).filter((removed) => !removed).length;
+    const kept = (await Promise.all(storagePaths.map((p) => discardUpload(store, s.organizationId, p)))).filter((removed) => !removed).length;
     // The workers' sweep removes them later (see sweepStoredFiles).
     if (kept) request.log.warn({ files: kept }, 'stored files of a deleted organization could not be removed yet');
     // The audit trail went with the organization, so the fact of the deletion is kept in the server log.

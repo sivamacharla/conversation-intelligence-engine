@@ -14,7 +14,7 @@ let harbor: SeededTenant;
 const workers: TestWorker[] = [];
 const user = (role: string) => Object.values(harbor.users).find((u) => u.role === role)!.userId;
 const start = async (options: Parameters<typeof startTestWorker>[1] = {}, env: Record<string, string> = {}) => {
-  const w = await startTestWorker(testConfig(env), options);
+  const w = await startTestWorker(testConfig({ INGEST_STORAGE_DIR: dir, ...env }), options);
   workers.push(w);
   return w;
 };

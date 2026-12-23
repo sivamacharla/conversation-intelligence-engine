@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runIngestionJob } from '@cie/db';
+import { LocalStore } from '@cie/storage';
 import { DEFAULT_LIMITS } from '@cie/ingestion';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createTestApp, db, HARBOR, login, multipartBody, resetData } from '../integration/helpers';
@@ -61,7 +62,7 @@ async function ingestOnce(rows: number) {
     const upload = await peakHeap(() => t.app.inject({ method: 'POST', url: '/v1/ingestion/jobs', payload: body.payload, headers: { ...body.headers, authorization: `Bearer ${token}` } }));
     expect(upload.result.statusCode).toBe(202);
     const jobId = upload.result.json<{ job: { id: string } }>().job.id;
-    const job = await peakHeap(() => runIngestionJob(db(), tenants.harborview!.organizationId, jobId, DEFAULT_LIMITS));
+    const job = await peakHeap(() => runIngestionJob(db(), tenants.harborview!.organizationId, jobId, DEFAULT_LIMITS, { store: new LocalStore(storage) }));
     expect(job.result).toBe('completed');
     const stored = await db().ingestionJob.findUniqueOrThrow({ where: { id: jobId } });
     expect((await db().ingestionBatch.findUniqueOrThrow({ where: { id: stored.batchId! } })).acceptedCount).toBe(rows);

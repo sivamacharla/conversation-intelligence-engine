@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { AudioJobDto, IngestionJobDto } from '@cie/contracts';
 import { MAX_PENDING_AUDIO_JOBS, runAudioJob, runIngestionJob, type SeededTenant } from '@cie/db';
 import { DEFAULT_LIMITS } from '@cie/ingestion';
+import { LocalStore } from '@cie/storage';
 import { framesMp3, MockTranscription, toneWav } from '@cie/transcription';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -14,7 +15,9 @@ const storage = mkdtempSync(join(tmpdir(), 'cie-bg-'));
 let app: FastifyInstance;
 let harbor: SeededTenant;
 const token: Record<'analyst' | 'viewer' | 'other', string> = { analyst: '', viewer: '', other: '' };
-const stored = () => readdirSync(storage).length;
+/** Every file below the storage folder, half-written ones included. */
+const stored = () => readdirSync(storage, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
+const store = new LocalStore(storage);
 
 /** Fields first, then the file, as the web app sends them. */
 function form(fileName: string, content: Buffer, fields: Record<string, string> = {}) {
@@ -54,7 +57,7 @@ describe('recordings', () => {
     expect(again.json()).toMatchObject({ duplicate: true, job: { id: job.id } });
     expect(stored()).toBe(1);
 
-    expect(await runAudioJob(db(), harbor.organizationId, job.id, 'w', new MockTranscription(), { ingest: DEFAULT_LIMITS })).toBe('completed');
+    expect(await runAudioJob(db(), harbor.organizationId, job.id, 'w', new MockTranscription(), { store, ingest: DEFAULT_LIMITS })).toBe('completed');
     const list = (await get(app, token.viewer, '/v1/audio/jobs')).json<{ items: AudioJobDto[]; maxBytes: number; extensions: string[] }>();
     expect(list).toMatchObject({ maxBytes: 2_000_000, extensions: ['.wav', '.mp3'], items: [{ id: job.id, status: 'completed', provider: 'mock' }] });
     const conversation = (await get(app, token.viewer, `/v1/conversations/${list.items[0]!.conversationId}`)).json<{ product: string; segments: unknown[] }>();
@@ -81,13 +84,13 @@ describe('recordings', () => {
 
   it('is cancelled while it waits, removes the file, and cannot be cancelled twice as something else', async () => {
     const { job } = (await audio()).json<{ job: AudioJobDto }>();
-    const path = (await db().audioJob.findUniqueOrThrow({ where: { id: job.id } })).storagePath;
+    const path = join(storage, (await db().audioJob.findUniqueOrThrow({ where: { id: job.id } })).storagePath);
     expect((await post(`/v1/audio/jobs/${job.id}/cancel`, token.viewer)).statusCode).toBe(403);
     expect((await post(`/v1/audio/jobs/${job.id}/cancel`, token.other)).statusCode).toBe(404);
     expect(existsSync(path)).toBe(true);
     expect((await post(`/v1/audio/jobs/${job.id}/cancel`, token.analyst)).json()).toMatchObject({ status: 'cancelled' });
     expect(existsSync(path)).toBe(false);
-    expect(await runAudioJob(db(), harbor.organizationId, job.id, 'w', new MockTranscription(), { ingest: DEFAULT_LIMITS })).toBe('skipped');
+    expect(await runAudioJob(db(), harbor.organizationId, job.id, 'w', new MockTranscription(), { store, ingest: DEFAULT_LIMITS })).toBe('skipped');
     // Cancelled is not done: the same recording may be submitted again.
     expect((await audio()).statusCode).toBe(202);
   });
@@ -118,7 +121,7 @@ describe('transcript jobs', () => {
 
   it('are listed newest first with progress, and only for their organization', async () => {
     const [a, b] = [await submit(1), await submit(2)];
-    await runIngestionJob(db(), harbor.organizationId, a.id, DEFAULT_LIMITS);
+    await runIngestionJob(db(), harbor.organizationId, a.id, DEFAULT_LIMITS, { store });
     const { items } = (await get(app, token.viewer, '/v1/ingestion/jobs')).json<{ items: unknown[] }>();
     expect(items.map((i) => IngestionJobDto.parse(i)).map((j) => [j.id, j.status, j.processedBytes === j.byteSize])).toEqual([[b.id, 'queued', false], [a.id, 'completed', true]]);
     expect((await get(app, token.other, '/v1/ingestion/jobs')).json()).toEqual({ items: [] });
@@ -129,8 +132,8 @@ describe('transcript jobs', () => {
     expect((await post(`/v1/ingestion/jobs/${a.id}/cancel`, token.viewer)).statusCode).toBe(403);
     expect((await post(`/v1/ingestion/jobs/${a.id}/cancel`, token.other)).statusCode).toBe(404);
     expect((await post(`/v1/ingestion/jobs/${a.id}/cancel`, token.analyst)).json()).toMatchObject({ status: 'cancelled' });
-    expect(await runIngestionJob(db(), harbor.organizationId, a.id, DEFAULT_LIMITS)).toBe('skipped');
-    await runIngestionJob(db(), harbor.organizationId, b.id, DEFAULT_LIMITS);
+    expect(await runIngestionJob(db(), harbor.organizationId, a.id, DEFAULT_LIMITS, { store })).toBe('skipped');
+    await runIngestionJob(db(), harbor.organizationId, b.id, DEFAULT_LIMITS, { store });
     expect((await post(`/v1/ingestion/jobs/${b.id}/cancel`, token.analyst)).statusCode).toBe(409);
     expect(await db().conversation.count({ where: { externalId: { startsWith: 'bg-3' } } })).toBe(0);
   });

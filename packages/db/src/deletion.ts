@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import type { Prisma } from '@prisma/client';
 
 /**
@@ -32,13 +31,4 @@ export async function deletedSince(tx: Prisma.TransactionClient, organizationId:
   const byHash = new Map(externalIds.map((e) => [hashOf(organizationId, e), e]));
   const rows = await tx.$queryRaw<Array<{ h: string }>>`SELECT external_id_hash AS h FROM deletion_markers WHERE organization_id = ${organizationId}::uuid AND external_id_hash = ANY(${[...byHash.keys()]}::text[]) AND deleted_at >= ${since}`;
   return new Set(rows.map((r) => byHash.get(r.h)!));
-}
-
-/**
- * Removes a stored upload that is no longer needed. False when it could not be removed (a file that
- * is still open on Windows, storage that is away): the work it belonged to is finished all the same,
- * and sweepStoredFiles tries again.
- */
-export async function discardFile(path: string): Promise<boolean> {
-  return rm(path, { force: true }).then(() => true, () => false);
 }

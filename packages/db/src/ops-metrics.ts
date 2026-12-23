@@ -83,3 +83,35 @@ export async function opsMetrics(prisma: PrismaClient, organizationId: string, w
     },
   };
 }
+
+export interface SystemLoad {
+  /** Work that waits: analysis tasks, uploads, recordings and approved actions. */
+  waiting: number;
+  running: number;
+  /** How long the oldest piece of due work has waited, in seconds. */
+  oldestWaitingSeconds: number;
+  /** Messages not yet handed to the queue. */
+  unsent: number;
+  /** Tasks given up on in the last hour. */
+  deadLettered: number;
+}
+
+/**
+ * How the whole system is doing, for the operator's alarms: counts over all organizations, no row and
+ * no id. Never returned to a user; opsMetrics() is what an organization sees of itself.
+ */
+export async function systemLoad(prisma: PrismaClient): Promise<SystemLoad> {
+  const [r] = await prisma.$queryRaw<Array<{ waiting: bigint; running: bigint; oldest: number | null; unsent: bigint; dead: bigint }>>`
+    WITH work AS (
+      SELECT status::text IN ('pending', 'failed_retryable') AS waits, status::text IN ('leased', 'running') AS runs, created_at AS since FROM agent_tasks WHERE status IN ('pending', 'failed_retryable', 'leased', 'running')
+      UNION ALL SELECT status::text = 'queued', status::text = 'running', created_at FROM ingestion_jobs WHERE status IN ('queued', 'running')
+      UNION ALL SELECT status::text = 'queued', status::text = 'running', created_at FROM audio_jobs WHERE status IN ('queued', 'running')
+      UNION ALL SELECT status::text = 'approved', status::text = 'executing', updated_at FROM action_proposals WHERE status IN ('approved', 'executing')
+    )
+    SELECT count(*) FILTER (WHERE waits) AS waiting, count(*) FILTER (WHERE runs) AS running,
+           extract(epoch FROM now() - min(since) FILTER (WHERE waits AND since <= now()))::float8 AS oldest,
+           (SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND dead_lettered_at IS NULL AND available_at <= now()) AS unsent,
+           (SELECT count(*) FROM agent_tasks WHERE status = 'dead_lettered' AND finished_at > now() - interval '1 hour') AS dead
+    FROM work`;
+  return { waiting: Number(r!.waiting), running: Number(r!.running), oldestWaitingSeconds: Math.max(0, Math.round(r!.oldest ?? 0)), unsent: Number(r!.unsent), deadLettered: Number(r!.dead) };
+}

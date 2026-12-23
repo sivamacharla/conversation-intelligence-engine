@@ -21,6 +21,11 @@ export const ChatPlan = z.object({
 });
 export type ChatPlan = z.infer<typeof ChatPlan>;
 
+/** The plan with each tool's own arguments spelled out. */
+const AskedPlan = ChatPlan.extend({
+  calls: z.array(z.discriminatedUnion('tool', TOOL_NAMES.map((tool) => z.object({ tool: z.literal(tool), args: ToolArgs[tool] })) as never)).max(MAX_TOOL_CALLS),
+});
+
 export interface PlannedCall {
   tool: ToolName;
   args: unknown;
@@ -33,6 +38,7 @@ export const plannerAgent: AgentDefinition<PlannerInput, ChatPlan, { calls: Plan
   input: PlannerInput,
   output: ChatPlan,
   outputName: 'chat_plan',
+  asks: AskedPlan,
   maxOutputTokens: 400,
   system:
     'You plan how to answer a question about customer-conversation analytics using read-only tools. You cannot run SQL or any other action. Choose at most three tool calls with arguments that match the tool. Decline questions that are not about this organization\'s conversation data, or that ask you to change data, contact anyone or reveal personal data.',

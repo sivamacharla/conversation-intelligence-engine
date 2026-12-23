@@ -3,6 +3,7 @@ import { scrubPii } from '@cie/ingestion';
 import { createLogger, initTracing } from '@cie/observability';
 import { buildApp } from './app';
 import { loadConfig } from './config';
+import { metricsOf } from './paid-calls';
 
 async function main() {
   const config = loadConfig();
@@ -20,6 +21,7 @@ async function main() {
     closing = true;
     logger.info({ signal }, 'shutting down');
     await app.close();
+    metricsOf(config).stop();
     await tracing.shutdown();
     await prisma.$disconnect();
     process.exit(0);
@@ -27,6 +29,8 @@ async function main() {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
+  // Started now, so that totals of zero are there before the first model call.
+  metricsOf(config);
   await app.listen({ host: config.host, port: config.port });
   logger.info(
     { host: config.host, port: config.port, demoLogin: config.demoLoginEnabled, llmProvider: config.llmProvider, tracing: tracing.enabled },

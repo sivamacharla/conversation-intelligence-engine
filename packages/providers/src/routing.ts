@@ -16,8 +16,10 @@ export function routeByPurpose(base: LlmProvider, routes: Readonly<Record<string
   return {
     name: base.name,
     model: base.model,
+    settings: base.settings,
+    fallback: base.fallback,
     routes: map,
-    generate: <T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> => (map.get(request.purpose) ?? base).generate(request),
+    generate: <T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> => ((request.route === undefined ? undefined : map.get(request.route)) ?? map.get(request.purpose) ?? base).generate(request),
   };
 }
 

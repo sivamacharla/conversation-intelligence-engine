@@ -1,6 +1,6 @@
 export { criticAgent, CRITIC_VERSION, CriticInput, type CriticReason, type Verdicts } from './agents/critic';
 export { DISCOVERY_CHARS_PER_CONVERSATION, DISCOVERY_VERSION, discoveryAgent, DiscoveryInput, discoveryView, mergeProposals, type DiscoveryResult, type ProposedTopic } from './agents/discovery';
-export { EXTRACTION_VERSION, extractionAgent, ExtractionInput, type ExtractionDraft, type FieldResult, type FieldReview, type TopicClaim } from './agents/extraction';
+export { EXTRACTION_VERSION, extractionAgent, ExtractionInput, MAX_PRODUCTS, type ExtractionDraft, type FieldResult, type FieldReview, type TopicClaim } from './agents/extraction';
 export { aggregate, MIN_TREND_WINDOW_MS, type AggregateRecord, type AnalysisSummary, type ConversationMeta, type TopicSummary } from './aggregate';
 export { extractWithCritic, primaryTopic, type ExtractionRecord, type TopicAssignment } from './loop';
 export { mockHandlers } from './mock/handlers';
@@ -14,6 +14,8 @@ export { checkAnswer, INSUFFICIENT_INTRO, NO_RESULT_ANSWER, verifyClaims, type A
 export { buildMessages, serialiseData, UNTRUSTED_NOTICE } from './prompts';
 export { AgentInputError, repairNote, runAgent, type AgentContext, type AgentDefinition, type AgentOutcome } from './runtime/agent';
 export { AgentRegistry } from './runtime/registry';
+export { DECISION_RULES, DEFINITIONS, definitionsText } from './definitions';
+export { inCatalogue, SEMANTIC_REASONS, semanticProblems, type MeaningInput, type SemanticReason } from './semantics';
 export { seededRandom, stratifiedSample, type StratumReport } from './sampling';
 export * from './schemas';
 export { checkEvidence, looksLikeInjection, normalizeForDetection, sanitizeFreeText, sliceGraphemes, suspectedInjectionSegmentIds, truncateSafely, type EvidenceCheck, type Problem } from './validators';

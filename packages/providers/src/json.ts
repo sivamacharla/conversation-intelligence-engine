@@ -20,7 +20,7 @@ export function unwrapJson(text: string): string | null {
  * value fails as invalid_output, and so does an object with a duplicate key (JSON.parse would keep
  * the last one silently; E08). Issue paths are kept (they name fields), never values.
  */
-export function parseStructured<T>(text: string, schema: z.ZodType<T>, provider: string): T {
+export function parseStructured<T>(text: string, schema: z.ZodType<T>, provider: string, restore: (value: unknown) => unknown = (v) => v): T {
   const inner = unwrapJson(text);
   if (inner === null) throw new ProviderError('invalid_output', { provider, issues: ['malformed code fence'] });
   if (!inner) throw new ProviderError('invalid_output', { provider, issues: ['empty output'] });
@@ -31,7 +31,7 @@ export function parseStructured<T>(text: string, schema: z.ZodType<T>, provider:
     throw new ProviderError('invalid_output', { provider, issues: ['not valid JSON'] });
   }
   if (findDuplicateKey(inner) !== null) throw new ProviderError('invalid_output', { provider, issues: ['duplicate key'] });
-  return validateStructured(value, schema, provider);
+  return validateStructured(restore(value), schema, provider);
 }
 
 /**

@@ -1,9 +1,10 @@
 import { hostname } from 'node:os';
 import { mockHandlers } from '@cie/agents';
-import { applyRetention, executeAction, expireActions, expireReservations, reconcileActions, reconcileAnalysis, reconcileAudioJobs, reconcileIngestionJobs, relayOutbox, runAudioJob, runIngestionJob, sweepStoredFiles, type ClaimedTask, type PrismaClient } from '@cie/db';
-import { contextFromTraceparent } from '@cie/observability';
+import { applyRetention, executeAction, expireActions, expireReservations, reconcileActions, reconcileAnalysis, reconcileAudioJobs, reconcileIngestionJobs, relayOutbox, runAudioJob, runIngestionJob, sweepStoredFiles, type ClaimedTask, type PrismaClient, systemLoad } from '@cie/db';
+import { contextFromTraceparent, noMetrics, type MetricEmitter } from '@cie/observability';
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { createProvider, type LlmProvider } from '@cie/providers';
+import { createStore, type ObjectStore } from '@cie/storage';
 import { createTranscription, type TranscriptionProvider } from '@cie/transcription';
 import { Worker, type ConnectionOptions } from 'bullmq';
 import type { Logger } from 'pino';
@@ -18,6 +19,10 @@ export interface StartWorkerOptions {
   connection: ConnectionOptions;
   /** Defaults to the configured provider (mock unless explicitly configured). */
   provider?: LlmProvider;
+  /** Defaults to the configured storage. */
+  store?: ObjectStore;
+  /** Totals and levels for the operator's alarms. Nothing is measured without it. */
+  metrics?: MetricEmitter;
   /** Defaults to the configured transcription (mock unless explicitly configured). */
   transcription?: TranscriptionProvider;
   workerId?: string;
@@ -76,7 +81,11 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
   const queue = createTaskQueue(connection, config.QUEUE_PREFIX);
   const audioQueue = createTaskQueue(connection, config.QUEUE_PREFIX, AUDIO_QUEUE_NAME);
   const transcription = options.transcription ?? createTranscription(config.transcription);
+  const store = options.store ?? createStore(config.storage);
+  // Another environment's uploads may be in the default folder; only storage chosen on purpose is swept.
+  const ownStorage = options.store !== undefined || config.storage.driver === 's3' || config.storage.explicit;
   const log = logger.child({ workerId });
+  const metrics = options.metrics ?? noMetrics;
 
   const tracer = trace.getTracer('cie-worker');
   // Each job runs in a CONSUMER span whose parent is the API request that created the work.
@@ -107,7 +116,7 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
           log.warn({ jobId: job.id }, 'malformed job ignored');
           return 'invalid';
         }
-        const outcome = await runAudioJob(prisma, msg.data.organizationId, msg.data.audioJobId, workerId, transcription, { ingest: config.ingest, leaseMs: config.TASK_LEASE_MS, heartbeatMs: Math.min(1_000, config.HEARTBEAT_MS), timeoutMs: config.AUDIO_TIMEOUT_MS, shutdown: shutdown.signal });
+        const outcome = await runAudioJob(prisma, msg.data.organizationId, msg.data.audioJobId, workerId, transcription, { store, ingest: config.ingest, leaseMs: config.TASK_LEASE_MS, heartbeatMs: Math.min(1_000, config.HEARTBEAT_MS), timeoutMs: config.AUDIO_TIMEOUT_MS, shutdown: shutdown.signal });
         log.info({ audioJobId: msg.data.audioJobId, outcome }, 'audio job finished');
         return outcome;
       }
@@ -117,7 +126,7 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
           log.warn({ jobId: job.id }, 'malformed job ignored');
           return 'invalid';
         }
-        const outcome = await runIngestionJob(prisma, msg.data.organizationId, msg.data.jobId, config.ingest, { heartbeatMs: config.HEARTBEAT_MS });
+        const outcome = await runIngestionJob(prisma, msg.data.organizationId, msg.data.jobId, config.ingest, { store, heartbeatMs: config.HEARTBEAT_MS });
         log.info({ ingestionJobId: msg.data.jobId, outcome }, 'ingestion job finished');
         return outcome;
       }
@@ -149,11 +158,15 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
           llmMaxAttempts: config.LLM_MAX_ATTEMPTS,
           extractionConcurrency: config.EXTRACTION_CONCURRENCY,
           prices: config.prices,
+          metrics,
           shutdown: shutdown.signal,
           beforeCommit: options.beforeCommit,
         },
         parsed.data,
       );
+      if (outcome === 'succeeded') metrics.count('TasksSucceeded');
+      else if (outcome === 'failed' || outcome === 'dead_lettered') metrics.count('TasksFailed');
+      else if (outcome === 'retried') metrics.count('TasksRetried');
       options.onTask?.(parsed.data, outcome);
       return outcome;
   }
@@ -173,9 +186,14 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
     const expired = await expireActions(prisma);
     const reservations = await expireReservations(prisma);
     const actions = await reconcileActions(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
-    const jobs = await reconcileIngestionJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
-    const audio = await reconcileAudioJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS });
-    const storedFiles = config.INGEST_STORAGE_DIR ? await sweepStoredFiles(prisma, config.INGEST_STORAGE_DIR) : 0;
+    const jobs = await reconcileIngestionJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS, store });
+    const audio = await reconcileAudioJobs(prisma, { staleAfterMs: config.ORPHAN_AFTER_MS, store });
+    // Storage that is away must not stop the recovery of everything else.
+    const storedFiles = ownStorage ? await sweepStoredFiles(prisma, store).catch((error: unknown) => {
+      metrics.count('StorageErrors');
+      log.warn({ code: (error as { reason?: string }).reason ?? 'unknown' }, 'upload storage could not be swept');
+      return 0;
+    }) : 0;
     if (storedFiles) log.warn({ storedFiles }, 'removed stored uploads that nothing needed');
     if (audio.requeued + audio.exhausted + audio.reannounced + reservations + actions.recovered + actions.exhausted + actions.reannounced + jobs.requeued + jobs.exhausted + jobs.reannounced > 0) log.warn({ actions, jobs, audio, reservations }, 'recovered interrupted work');
     return { ...result, expiredActions: expired, actions, ingestionJobs: jobs, audioJobs: audio, storedFiles };
@@ -187,6 +205,19 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
     if (r.conversations + r.threads > 0) log.info(r, 'retention applied');
   }, 60_000);
   const reconcileLoop = loop('reconcile', config.RECONCILE_INTERVAL_MS, log, reconcile, config.RECONCILE_INTERVAL_MS);
+  const metricsLoop = options.metrics
+    ? loop('metrics', 30_000, log, async () => {
+        // Every worker reports the same system; the alarms look at the highest value.
+        const load = await systemLoad(prisma);
+        metrics.gauge('WorkWaiting', load.waiting, 'Count');
+        metrics.gauge('WorkRunning', load.running, 'Count');
+        metrics.gauge('OldestWaitingSeconds', load.oldestWaitingSeconds, 'Seconds');
+        metrics.gauge('OutboxUnsent', load.unsent, 'Count');
+        metrics.gauge('DeadLettered', load.deadLettered, 'Count');
+        // No value at all means no worker: that is what the alarm on this one looks for.
+        metrics.gauge('WorkerAlive', 1, 'Count');
+      }, 1_000)
+    : null;
   log.info({ provider: provider.name, model: provider.model, concurrency: config.WORKER_CONCURRENCY }, 'worker started');
 
   let stopping: Promise<void> | null = null;
@@ -198,7 +229,7 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
     stop() {
       stopping ??= (async () => {
         log.info('worker stopping');
-        await Promise.all([relayLoop.stop(), reconcileLoop.stop(), retentionLoop.stop()]);
+        await Promise.all([relayLoop.stop(), reconcileLoop.stop(), retentionLoop.stop(), metricsLoop?.stop()]);
         const grace = setTimeout(() => shutdown.abort(), config.SHUTDOWN_GRACE_MS);
         try {
           await Promise.all(workers.map((w) => w.close()));
@@ -207,6 +238,7 @@ export async function startWorker(options: StartWorkerOptions): Promise<RunningW
           shutdown.abort();
           await Promise.all([queue.close(), audioQueue.close()]);
         }
+        metrics.stop();
         log.info('worker stopped');
       })();
       return stopping;

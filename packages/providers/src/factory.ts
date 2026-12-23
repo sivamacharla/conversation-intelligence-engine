@@ -5,12 +5,22 @@ import type { PriceTable } from './budget';
 import { MockProvider, type MockFaultRule, type MockHandler } from './mock';
 import { OpenAIProvider } from './openai';
 import { routeByPurpose } from './routing';
+import { modelOverridesFrom, settingsFor, type ModelOverrides } from './settings';
 import type { LlmProvider } from './types';
+
+/** Settings both paid providers share. */
+export interface ModelPolicy {
+  /** Another model for some purposes. */
+  routes?: Record<string, string>;
+  /** Another model when one cannot be reached: model id to model id. */
+  fallbacks?: Record<string, string>;
+  modelSettings?: ModelOverrides;
+}
 
 export type ProviderConfig =
   | { provider: 'mock' }
-  | { provider: 'openai'; apiKey: string; model: string; baseUrl?: string; routes?: Record<string, string> }
-  | { provider: 'bedrock'; region: string; modelId: string; routes?: Record<string, string> };
+  | ({ provider: 'openai'; apiKey: string; model: string; baseUrl?: string } & ModelPolicy)
+  | ({ provider: 'bedrock'; region: string; modelId: string } & ModelPolicy);
 
 const Env = z.object({
   LLM_PROVIDER: z.enum(['mock', 'openai', 'bedrock']).default('mock'),
@@ -21,10 +31,18 @@ const Env = z.object({
   BEDROCK_MODEL_ID: z.string().optional(),
   /** Another model of the same provider for some purposes, e.g. {"critic.review":"a-cheaper-model"}. */
   LLM_ROUTES: z.string().optional(),
+  /** Another model of the same provider for outages, e.g. {"model-a":"model-b"}. Off unless set. */
+  LLM_FALLBACKS: z.string().optional(),
+  /** What differs per model, e.g. {"model-a":{"effort":"medium","contextTokens":200000}}. */
+  LLM_MODEL_SETTINGS: z.string().optional(),
 });
 
-/** Every call the system makes; a route for anything else is a typo and is refused at startup. */
-export const PURPOSES = ['discovery.propose', 'extraction.extract', 'critic.review', 'chat.plan', 'chat.answer', 'actions.plan'] as const;
+/**
+ * Every call the system makes; a route for anything else is a typo and is refused at startup.
+ * extraction.revise is the second look at claims the critic rejected: routed to a stronger model, only
+ * the doubtful part of the work pays its price.
+ */
+export const PURPOSES = ['discovery.propose', 'extraction.extract', 'extraction.revise', 'critic.review', 'chat.plan', 'chat.answer', 'actions.plan'] as const;
 const Routes = z.partialRecord(z.enum(PURPOSES), z.string().min(1).max(128));
 
 function routesFrom(raw: string | undefined): { routes?: Record<string, string> } {
@@ -41,10 +59,39 @@ function routesFrom(raw: string | undefined): { routes?: Record<string, string> 
   return { routes: r.data };
 }
 
+const Fallbacks = z.record(z.string().min(1).max(128), z.string().min(1).max(128));
+
+/** Everything about the models is checked at startup, so a typo cannot wait for an outage to show. */
+function policyFrom(e: z.infer<typeof Env>, provider: 'openai' | 'bedrock', model: string): ModelPolicy {
+  const { routes } = routesFrom(e.LLM_ROUTES);
+  const used = new Set([model, ...Object.values(routes ?? {})]);
+  let fallbacks: Record<string, string> | undefined;
+  if (e.LLM_FALLBACKS) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(e.LLM_FALLBACKS);
+    } catch {
+      throw new Error('LLM_FALLBACKS must be a JSON object of model id to model id');
+    }
+    const r = Fallbacks.safeParse(parsed);
+    if (!r.success) throw new Error('LLM_FALLBACKS must map model ids to model ids');
+    for (const [from, to] of Object.entries(r.data)) {
+      if (!used.has(from)) throw new Error(`LLM_FALLBACKS names ${JSON.stringify(from)}, which is not a configured model`);
+      if (from === to) throw new Error(`LLM_FALLBACKS sends ${JSON.stringify(from)} to itself`);
+    }
+    fallbacks = r.data;
+  }
+  const modelSettings = modelOverridesFrom(e.LLM_MODEL_SETTINGS);
+  const all = new Set([...used, ...Object.values(fallbacks ?? {})]);
+  for (const m of Object.keys(modelSettings)) if (!all.has(m)) throw new Error(`LLM_MODEL_SETTINGS names ${JSON.stringify(m.slice(0, 128))}, which is not a configured model`);
+  for (const m of all) settingsFor(provider, m, modelSettings);
+  return { ...(routes ? { routes } : {}), ...(fallbacks ? { fallbacks } : {}), ...(Object.keys(modelSettings).length ? { modelSettings } : {}) };
+}
+
 /**
  * Reads the provider choice. Mock is the default. A real provider is used only when asked for
  * explicitly and fully configured; a missing setting is an error naming the variable (never its
- * value). There is no silent fallback in either direction.
+ * value). Nothing ever falls back to another provider, and to another model only with LLM_FALLBACKS.
  */
 export function providerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderConfig {
   const e = Env.parse(setVariables(env));
@@ -52,11 +99,11 @@ export function providerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   if (e.LLM_PROVIDER === 'openai') {
     const missing = (['OPENAI_API_KEY', 'OPENAI_MODEL'] as const).filter((k) => !e[k]);
     if (missing.length) throw new Error(`LLM_PROVIDER=openai needs ${missing.join(' and ')}`);
-    return { provider: 'openai', apiKey: e.OPENAI_API_KEY!, model: e.OPENAI_MODEL!, ...(e.OPENAI_BASE_URL ? { baseUrl: e.OPENAI_BASE_URL } : {}), ...routesFrom(e.LLM_ROUTES) };
+    return { provider: 'openai', apiKey: e.OPENAI_API_KEY!, model: e.OPENAI_MODEL!, ...(e.OPENAI_BASE_URL ? { baseUrl: e.OPENAI_BASE_URL } : {}), ...policyFrom(e, 'openai', e.OPENAI_MODEL!) };
   }
   const missing = (['BEDROCK_REGION', 'BEDROCK_MODEL_ID'] as const).filter((k) => !e[k]);
   if (missing.length) throw new Error(`LLM_PROVIDER=bedrock needs ${missing.join(' and ')}`);
-  return { provider: 'bedrock', region: e.BEDROCK_REGION!, modelId: e.BEDROCK_MODEL_ID!, ...routesFrom(e.LLM_ROUTES) };
+  return { provider: 'bedrock', region: e.BEDROCK_REGION!, modelId: e.BEDROCK_MODEL_ID!, ...policyFrom(e, 'bedrock', e.BEDROCK_MODEL_ID!) };
 }
 
 const Prices = z.record(z.string().min(1).max(128), z.object({ inputPerMTok: z.number().nonnegative().max(10_000), outputPerMTok: z.number().nonnegative().max(10_000) }).strict());
@@ -95,10 +142,15 @@ export function createProvider(config: ProviderConfig, mock: { handlers: Record<
     case 'mock':
       return new MockProvider(mock);
     case 'openai':
-      return routed(new OpenAIProvider(config), config.routes, (model) => new OpenAIProvider({ ...config, model }));
+      return assemble(config, config.model, (model, fallback) => new OpenAIProvider({ apiKey: config.apiKey, model, baseUrl: config.baseUrl, settings: settingsFor('openai', model, config.modelSettings), fallback }));
     case 'bedrock':
-      return routed(new BedrockProvider(config), config.routes, (modelId) => new BedrockProvider({ ...config, modelId }));
+      return assemble(config, config.modelId, (modelId, fallback) => new BedrockProvider({ region: config.region, modelId, settings: settingsFor('bedrock', modelId, config.modelSettings), fallback }));
   }
 }
 
-const routed = (base: LlmProvider, routes: Record<string, string> | undefined, make: (model: string) => LlmProvider): LlmProvider => (routes && Object.keys(routes).length ? routeByPurpose(base, Object.fromEntries(Object.entries(routes).map(([purpose, model]) => [purpose, make(model)]))) : base);
+function assemble(policy: ModelPolicy, model: string, make: (model: string, fallback?: LlmProvider) => LlmProvider): LlmProvider {
+  const second = (m: string) => (policy.fallbacks && Object.hasOwn(policy.fallbacks, m) ? make(policy.fallbacks[m]!) : undefined);
+  const base = make(model, second(model));
+  const routes = Object.entries(policy.routes ?? {});
+  return routes.length ? routeByPurpose(base, Object.fromEntries(routes.map(([purpose, m]) => [purpose, make(m, second(m))]))) : base;
+}

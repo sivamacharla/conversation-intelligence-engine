@@ -245,7 +245,8 @@ describe('OpenAIProvider (against a local fake server)', () => {
     ['500', 'unavailable'],
     ['401', 'auth'],
     ['html', 'invalid_output'],
-    ['refusal', 'invalid_output'],
+    // Not invalid output: that is retried, and a refusal would be paid for and declined again.
+    ['refusal', 'refused'],
     ['truncated', 'invalid_output'],
     ['drop', 'invalid_output'],
   ])('%s becomes %s, and the API key never appears in the error', async (m, kind) => {

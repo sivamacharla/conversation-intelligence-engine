@@ -12,6 +12,7 @@
     "src/agents/extraction.ts",
     "src/agents/critic.ts",
     "src/loop.ts",
+    "src/semantics.ts",
     "src/sampling.ts",
     "src/chat/statements.ts",
     "src/chat/verify.ts"

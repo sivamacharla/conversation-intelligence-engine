@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ProviderError } from './errors';
+import { outputAllowance, type ModelSettings } from './settings';
 
 export type ProviderName = 'mock' | 'openai' | 'bedrock';
 
@@ -10,10 +12,17 @@ export interface ChatMessage {
 export interface GenerateRequest<T> {
   /** Which agent step is asking, e.g. "extraction.extract". Logged; the prompt never is. */
   purpose: string;
+  /** A more specific name for choosing the model: used if a route has it, otherwise `purpose` decides. */
+  route?: string;
   messages: ChatMessage[];
   /** The output must parse as JSON and pass this schema, or the call fails with invalid_output. */
   schema: z.ZodType<T>;
   schemaName: string;
+  /**
+   * What to ask for, when that can be said more exactly than `schema` accepts (arguments per tool
+   * instead of any object). The answer is still judged by `schema` alone.
+   */
+  asks?: z.ZodType;
   maxOutputTokens: number;
   temperature?: number;
   timeoutMs: number;
@@ -25,6 +34,8 @@ export interface Usage {
   outputTokens: number;
   /** True when the provider did not report usage and it was estimated (about 4 characters per token). */
   estimated: boolean;
+  /** How many of the output tokens were spent thinking, when the provider says so. Already counted in outputTokens. */
+  reasoningTokens?: number;
 }
 
 export interface GenerateResult<T> {
@@ -42,6 +53,10 @@ export interface GenerateResult<T> {
 export interface LlmProvider {
   readonly name: ProviderName;
   readonly model: string;
+  /** What is particular about this model; wrappers pass it on. */
+  readonly settings?: ModelSettings;
+  /** Another model of the same provider for outages, when one is configured (see guardProvider). */
+  readonly fallback?: LlmProvider;
   generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>>;
 }
 
@@ -71,7 +86,8 @@ export function normalizeUsage(raw: unknown, fallback: { inputTokens: number; ou
   };
   const inputTokens = pick(r.inputTokens, fallback.inputTokens);
   const outputTokens = pick(r.outputTokens, fallback.outputTokens);
-  return { inputTokens, outputTokens, estimated };
+  const thought = (r as { reasoningTokens?: unknown }).reasoningTokens;
+  return { inputTokens, outputTokens, estimated, ...(typeof thought === 'number' && Number.isFinite(thought) && thought >= 0 ? { reasoningTokens: Math.min(outputTokens, Math.ceil(thought)) } : {}) };
 }
 
 /**
@@ -98,16 +114,17 @@ const schemaText = new WeakMap<z.ZodType, string>();
  * the output schema included, and counts it densely: ids, digits and punctuation split into far more
  * tokens than words do. The part that was not needed is given back as soon as the call returns.
  */
-export function reservationTokens(request: Pick<GenerateRequest<unknown>, 'messages' | 'schema' | 'schemaName'>): number {
-  let schema = schemaText.get(request.schema);
+export function reservationTokens(request: Pick<GenerateRequest<unknown>, 'messages' | 'schema' | 'schemaName' | 'asks'>): number {
+  const asked = request.asks ?? request.schema;
+  let schema = schemaText.get(asked);
   if (schema === undefined) {
     try {
-      schema = JSON.stringify(z.toJSONSchema(request.schema));
+      schema = JSON.stringify(z.toJSONSchema(asked));
     } catch {
       // Not expressible as JSON Schema: a paid adapter cannot send it either.
       schema = '';
     }
-    schemaText.set(request.schema, schema);
+    schemaText.set(asked, schema);
   }
   let words = 0;
   let dense = 0;
@@ -122,4 +139,10 @@ export function reservationTokens(request: Pick<GenerateRequest<unknown>, 'messa
   }
   // Roles and separators around each message, and around the schema.
   return Math.ceil(words / 3) + dense + 2 * other + 8 * (request.messages.length + 1);
+}
+
+/** Refuses a request the model cannot take, before it is sent. The provider would refuse it too, or bill it at another rate. */
+export function assertFits(provider: Pick<LlmProvider, 'name' | 'settings'>, request: Pick<GenerateRequest<unknown>, 'messages' | 'schema' | 'schemaName' | 'asks' | 'maxOutputTokens'>): void {
+  const limit = provider.settings?.contextTokens;
+  if (typeof limit === 'number' && reservationTokens(request) + outputAllowance(provider, request) > limit) throw new ProviderError('context_too_large', { provider: provider.name, issues: [`more than ${limit} tokens`] });
 }

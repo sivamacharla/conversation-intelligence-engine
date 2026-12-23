@@ -1,11 +1,15 @@
 export { BedrockProvider, type BedrockConfig } from './bedrock';
 export { assertBudget, BudgetTracker, chargeFor, costOf, priceOf, reservationSize, withBudget, type Budget, type ChargeableFailure, type BudgetGate, type BudgetHold, type BudgetUsage, type PriceTable } from './budget';
 export { errorFromStatus, parseRetryAfter, ProviderError, type ProviderErrorKind } from './errors';
-export { createProvider, describeProvider, pricesFromEnv, PURPOSES, providerConfigFromEnv, type ProviderConfig } from './factory';
+export { createProvider, describeProvider, pricesFromEnv, PURPOSES, providerConfigFromEnv, type ModelPolicy, type ProviderConfig } from './factory';
+export { FALLBACK_KINDS, guardProvider, withFallback, type FallbackEvent, type GuardOptions } from './guard';
+export { countModelCall, MODEL_METRICS } from './usage-metrics';
 export { withInstrumentation, type LlmCallRecord } from './instrument';
 export { parseStructured, unwrapJson, validateStructured } from './json';
 export { DATA_END, DATA_START, extractData, MockProvider, type MockFault, type MockFaultRule, type MockHandler, type MockOptions } from './mock';
 export { OpenAIProvider, type OpenAIConfig } from './openai';
 export { withRetries, type RetryOptions } from './retry';
-export { estimateTokens, MAX_TOKENS_PER_CALL, normalizeUsage, reservationTokens, type ChatMessage, type GenerateRequest, type GenerateResult, type LlmProvider, type ProviderName, type Usage } from './types';
+export { strictSchema, type StrictSchema } from './schema';
+export { modelOverridesFrom, outputAllowance, settingsFor, type ModelOverrides, type ModelSettings } from './settings';
+export { assertFits, estimateTokens, MAX_TOKENS_PER_CALL, normalizeUsage, reservationTokens, type ChatMessage, type GenerateRequest, type GenerateResult, type LlmProvider, type ProviderName, type Usage } from './types';
 export { allGates, mapModels, routeByPurpose, type RoutedProvider } from './routing';

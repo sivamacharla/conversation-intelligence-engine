@@ -2,7 +2,9 @@ import {
   AgentInputError,
   extractWithCritic,
   fitConversation,
+  looksLikeInjection,
   mapLimit,
+  MAX_PRODUCTS,
   proposeTaxonomy,
   stratifiedSample,
   stratumOf,
@@ -14,22 +16,24 @@ import {
   claimTask,
   completeTask,
   dbBudgetGate,
-  ExtractInput,
   extractedConversationIds,
+  ExtractInput,
   failTask,
   heartbeatTask,
   LeaseLostError,
   llmCallRecorder,
-  organizationGate,
   loadConversationViews,
+  organizationGate,
+  productNames,
   RunNotActiveError,
+  type ClaimedTask,
+  type PrismaClient,
   writeDiscovery,
   writeExtractions,
   writeUnderLease,
-  type ClaimedTask,
-  type PrismaClient,
 } from '@cie/db';
-import { allGates, mapModels, ProviderError, withBudget, withInstrumentation, withRetries, type LlmProvider, type PriceTable, type ProviderErrorKind } from '@cie/providers';
+import type { MetricEmitter } from '@cie/observability';
+import { allGates, countModelCall, guardProvider, ProviderError, type LlmProvider, type PriceTable, type ProviderErrorKind } from '@cie/providers';
 import type { Logger } from 'pino';
 import type { TaskJob } from './queue';
 
@@ -46,6 +50,8 @@ export interface RunnerDeps {
   extractionConcurrency: number;
   /** Model prices; cost is tracked (and cost limits enforced) only for priced models. */
   prices?: PriceTable;
+  /** Totals for the operator's alarms. */
+  metrics?: MetricEmitter;
   /** Aborted when the worker is shutting down. */
   shutdown: AbortSignal;
   /** Test hook: called after the stage's model work, before its results are committed. */
@@ -55,8 +61,7 @@ export interface RunnerDeps {
 export type TaskOutcome = 'skipped' | 'succeeded' | 'retried' | 'dead_lettered' | 'failed' | 'cancelled' | 'lease_lost';
 
 /** Provider errors that one conversation can cause on its own; anything else affects the whole task. */
-const PER_CONVERSATION: ReadonlySet<ProviderErrorKind> = new Set(['context_too_large', 'invalid_output']);
-const RETRYABLE: ReadonlySet<ProviderErrorKind> = new Set(['rate_limited', 'unavailable', 'timeout', 'network', 'invalid_output']);
+const PER_CONVERSATION: ReadonlySet<ProviderErrorKind> = new Set(['context_too_large', 'invalid_output', 'refused']);
 
 type ConversationFailure = { conversationId: string; kind: string };
 
@@ -114,9 +119,19 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
   });
   // A paid call must fit the run's budget and the organization's daily and monthly limits.
   const gate = deps.provider.name === 'mock' ? runGate : allGates(runGate, organizationGate(prisma, { organizationId: task.organizationId, provider: deps.provider.name, prices: deps.prices ?? {} }));
-  const provider = withRetries(mapModels(deps.provider, (p) => withBudget(withInstrumentation(p, recorder.record), gate)), {
-    maxAttempts: deps.llmMaxAttempts,
-    onRetry: (info) => log.warn({ purpose: info.purpose, kind: info.kind, delayMs: info.delayMs }, 'provider call retried'),
+  const provider = guardProvider(deps.provider, {
+    gate,
+    onCall: (record) => {
+      recorder.record(record);
+      if (deps.metrics) countModelCall(deps.metrics, record, deps.prices ?? {});
+    },
+    onRefusal: () => deps.metrics?.count('BudgetRefusals'),
+    // Nobody is waiting on the line here, so a rate limit is waited out for as long as it says.
+    retries: { maxAttempts: deps.llmMaxAttempts, maxRetryAfterMs: 60_000, onRetry: (info) => log.warn({ purpose: info.purpose, kind: info.kind, delayMs: info.delayMs }, 'provider call retried') },
+    onFallback: (event) => {
+      deps.metrics?.count('ModelFallbacks');
+      log.warn(event, 'model unavailable, fallback used');
+    },
   });
   const ctx: AgentContext = { provider, signal: controller.signal, timeoutMs: deps.llmTimeoutMs, repairAttempts: 1 };
 
@@ -135,7 +150,7 @@ export async function runTask(deps: RunnerDeps, job: TaskJob): Promise<TaskOutco
       return finish(await failed(failTask(prisma, task, workerId, { retryable: true, code: 'worker_shutdown', message: 'The worker stopped before the task finished.' })), log);
     }
     const kind = kindOf(error);
-    const retryable = error instanceof ProviderError ? RETRYABLE.has(error.kind) : !(error instanceof AgentInputError);
+    const retryable = error instanceof ProviderError ? error.retryable : !(error instanceof AgentInputError);
     log.error({ kind, err: error instanceof Error ? { name: error.name } : undefined }, 'task failed');
     return finish(await failed(failTask(prisma, task, workerId, { retryable, code: kind === 'internal' ? 'internal_error' : kind, message: retryable ? 'The task failed and will be retried.' : 'The task failed and cannot succeed on retry.' })), log);
   } finally {
@@ -175,6 +190,19 @@ async function runDiscovery(deps: RunnerDeps, task: ClaimedTask, ctx: AgentConte
   return 'succeeded';
 }
 
+/** One lookup per run: every conversation of a run is held to the same names, and counting them reads the whole table. */
+const catalogues = new Map<string, Promise<string[]>>();
+function catalogueOf(prisma: PrismaClient, task: ClaimedTask): Promise<string[]> {
+  let names = catalogues.get(task.runId);
+  if (!names) {
+    names = productNames(prisma, task.organizationId, MAX_PRODUCTS).then((all) => all.filter((n) => !looksLikeInjection(n)));
+    names.catch(() => catalogues.delete(task.runId));
+    if (catalogues.size >= 100) catalogues.delete(catalogues.keys().next().value!);
+    catalogues.set(task.runId, names);
+  }
+  return names;
+}
+
 async function runExtraction(deps: RunnerDeps, task: ClaimedTask, ctx: AgentContext, recorder: ReturnType<typeof llmCallRecorder>): Promise<TaskOutcome> {
   const { prisma, workerId } = deps;
   const input = ExtractInput.parse(task.input);
@@ -185,7 +213,7 @@ async function runExtraction(deps: RunnerDeps, task: ClaimedTask, ctx: AgentCont
   const done = await extractedConversationIds(prisma, task, input.conversationIds);
   const wanted = input.conversationIds.filter((id) => !done.has(id));
   // Scoped to the task's organization: an ID from anywhere else simply does not load.
-  const views = await loadConversationViews(prisma, task.organizationId, wanted);
+  const [views, products] = await Promise.all([loadConversationViews(prisma, task.organizationId, wanted), catalogueOf(prisma, task)]);
   const loaded = new Set(views.map((v) => v.id));
   const failures: ConversationFailure[] = wanted.filter((id) => !loaded.has(id)).map((conversationId) => ({ conversationId, kind: 'not_found' }));
   let taskError: ProviderError | null = null;
@@ -193,7 +221,7 @@ async function runExtraction(deps: RunnerDeps, task: ClaimedTask, ctx: AgentCont
     if (taskError || ctx.signal?.aborted) return null;
     try {
       const { view, truncated } = fitConversation(conversation);
-      const record = await extractWithCritic(view, taxonomy, ctx, { maxRounds: task.config.options.criticRounds });
+      const record = await extractWithCritic(view, taxonomy, ctx, { maxRounds: task.config.options.criticRounds, products });
       if (truncated) record.flags.push('transcript_truncated');
       return record;
     } catch (error) {
@@ -220,7 +248,7 @@ async function runExtraction(deps: RunnerDeps, task: ClaimedTask, ctx: AgentCont
     if (pendingError.kind === 'budget_exceeded') {
       return failed(failTask(prisma, task, workerId, { retryable: false, code: 'budget_exceeded', message: 'The run budget ran out before every conversation was analysed.', output }));
     }
-    const retryable = RETRYABLE.has(pendingError.kind);
+    const retryable = pendingError.retryable;
     return failed(failTask(prisma, task, workerId, { retryable, code: pendingError.kind, message: retryable ? 'The model provider failed; the task will be retried.' : 'The model provider refused the request.', output }));
   }
   await completeTask(prisma, task, workerId, async (tx) => {

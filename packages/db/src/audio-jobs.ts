@@ -5,11 +5,12 @@ import { ProviderError } from '@cie/providers';
 import { AudioError, DEFAULT_AUDIO_LIMITS, inspectAudio, MAX_TURNS, TranscriptionError, type AudioLimits, type TranscriptionProvider, type Turn } from '@cie/transcription';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueViolation } from './client';
-import { deletedSince, discardFile, lockConversations } from './deletion';
+import { deletedSince, lockConversations } from './deletion';
 import { runIngestionBatch, sanitizeFileName } from './ingestion-service';
 import { WorkerCrash } from './intelligence/actions';
 import { reserveSpending, type SpendingHold } from './spending';
-import { readStored, STORAGE_PATIENCE_MS, STORAGE_RETRY_MS, StorageUnavailableError, UploadMissingError } from './stored-files';
+import { ObjectMissingError, readVerified, StorageIntegrityError, StorageUnavailableError, type ObjectStore } from '@cie/storage';
+import { assertOwnUpload, discardUpload, ForeignUploadError, STORAGE_PATIENCE_MS, STORAGE_RETRY_MS, storeFor } from './stored-files';
 
 export const AUDIO_TOPIC = 'audio.transcribe';
 export const MAX_PENDING_AUDIO_JOBS = 5;
@@ -72,18 +73,20 @@ export async function listAudioJobs(prisma: PrismaClient, organizationId: string
 }
 
 /** Cancels a waiting job at once, or asks the worker running it to stop at its next heartbeat. */
-export async function cancelAudioJob(prisma: PrismaClient, organizationId: string, id: string): Promise<AudioJobDto> {
+export async function cancelAudioJob(prisma: PrismaClient, organizationId: string, id: string, store?: ObjectStore): Promise<AudioJobDto> {
   const now = new Date();
   const waiting = await prisma.audioJob.updateMany({ where: { id, organizationId, status: 'queued' }, data: { status: 'cancelled', cancelRequestedAt: now, finishedAt: now } });
   if (!waiting.count) await prisma.audioJob.updateMany({ where: { id, organizationId, status: 'running', cancelRequestedAt: null }, data: { cancelRequestedAt: now } });
   const job = await prisma.audioJob.findFirst({ where: { id, organizationId } });
   if (!job) throw new AppError('not_found', 'Recording not found.');
   if (job.status === 'completed' || job.status === 'failed') throw new AppError('conflict', `This recording has already ${job.status === 'completed' ? 'been transcribed' : 'failed'}.`);
-  if (waiting.count) await discardFile(job.storagePath);
+  if (waiting.count) await discardUpload(store, organizationId, job.storagePath);
   return toDto(job);
 }
 
 export interface AudioJobOptions {
+  /** Where the recordings are. */
+  store?: ObjectStore;
   ingest: IngestionLimits;
   audio?: AudioLimits;
   leaseMs?: number;
@@ -156,7 +159,8 @@ export async function runAudioJob(prisma: PrismaClient, organizationId: string, 
       if (!job.userId) throw new AppError('authorization_revoked', 'The uploader no longer exists.');
       // Asked before anything is paid for; the ingestion below asks again in its own transaction.
       if ((await deletedSince(prisma, organizationId, [externalIdOf(job)], job.createdAt)).size) throw new RejectedTranscript('conversation_deleted');
-      const audio = await readStored(job.storagePath);
+      assertOwnUpload(organizationId, job.storagePath);
+      const audio = await readVerified(storeFor(options.store, job.storagePath), job.storagePath, job.sha256);
       const info = inspectAudio(audio, job.fileName, options.audio ?? DEFAULT_AUDIO_LIMITS);
       if (provider.pricePerMinuteUsd !== null) hold = await reserveSpending(prisma, { organizationId, provider: provider.name, model: provider.model, tokens: 0, costUsd: (info.durationMs / 60_000) * provider.pricePerMinuteUsd });
       signal.throwIfAborted();
@@ -215,14 +219,14 @@ export async function runAudioJob(prisma: PrismaClient, organizationId: string, 
       },
     );
     if (!done) return 'skipped';
-    await discardFile(job.storagePath);
+    await discardUpload(options.store, organizationId, job.storagePath);
     return 'completed';
   } catch (error) {
     if (error instanceof WorkerCrash) throw error;
     await hold?.release();
     if (cancelled) {
       if (!(await finish({ status: 'cancelled', finishedAt: new Date(), errorCode: null }))) return 'skipped';
-      await discardFile(job.storagePath);
+      await discardUpload(options.store, organizationId, job.storagePath);
       return 'cancelled';
     }
     const { code, retryable } = failureOf(error);
@@ -234,7 +238,7 @@ export async function runAudioJob(prisma: PrismaClient, organizationId: string, 
     // What was deleted is not named either.
     const unnamed = code === 'conversation_deleted' ? { fileName: null, metadata: { startedAt: (job.metadata as AudioMetadata).startedAt } } : {};
     if (!(await finish({ status: 'failed', errorCode: code, finishedAt: new Date(), ...unnamed }))) return 'skipped';
-    await discardFile(job.storagePath);
+    await discardUpload(options.store, organizationId, job.storagePath);
     return 'failed';
   } finally {
     clearInterval(heartbeat);
@@ -251,7 +255,9 @@ class RejectedTranscript extends Error {
 function failureOf(error: unknown): { code: string; retryable: boolean } {
   if (error instanceof AudioError) return { code: error.code, retryable: false };
   if (error instanceof TranscriptionError) return { code: `transcription_${error.kind}`, retryable: error.retryable };
-  if (error instanceof UploadMissingError) return { code: 'upload_missing', retryable: false };
+  if (error instanceof ObjectMissingError) return { code: 'upload_missing', retryable: false };
+  if (error instanceof ForeignUploadError) return { code: 'upload_foreign', retryable: false };
+  if (error instanceof StorageIntegrityError) return { code: 'upload_damaged', retryable: true };
   if (error instanceof StorageUnavailableError) return { code: 'storage_unavailable', retryable: true };
   if (error instanceof RejectedTranscript) return { code: error.code, retryable: false };
   if (error instanceof ProviderError) return { code: 'spending_limit', retryable: false };
@@ -262,7 +268,7 @@ function failureOf(error: unknown): { code: string; retryable: boolean } {
 const announce = (tx: Prisma.TransactionClient, organizationId: string, audioJobId: string, delayMs: number) => tx.outboxEvent.create({ data: { organizationId, topic: AUDIO_TOPIC, payload: { audioJobId }, availableAt: new Date(Date.now() + delayMs) } });
 
 /** Recovery, as for actions: expired leases are retried within the attempt limit, lost messages are announced again. */
-export async function reconcileAudioJobs(prisma: PrismaClient, options: { staleAfterMs: number }): Promise<{ requeued: number; reannounced: number; exhausted: number }> {
+export async function reconcileAudioJobs(prisma: PrismaClient, options: { staleAfterMs: number; store?: ObjectStore }): Promise<{ requeued: number; reannounced: number; exhausted: number }> {
   const out = { requeued: 0, reannounced: 0, exhausted: 0 };
   const lost = await prisma.audioJob.findMany({ where: { status: 'running', leaseExpiresAt: { lt: new Date() } }, take: 100 });
   for (const j of lost) {
@@ -272,7 +278,7 @@ export async function reconcileAudioJobs(prisma: PrismaClient, options: { staleA
       const r = await prisma.audioJob.updateMany({ where, data: { ...free, status: j.cancelRequestedAt ? 'cancelled' : 'failed', errorCode: j.cancelRequestedAt ? null : 'attempts_exhausted', finishedAt: new Date() } });
       if (r.count !== 1) continue;
       if (!j.cancelRequestedAt) out.exhausted++;
-      await discardFile(j.storagePath);
+      await discardUpload(options.store, j.organizationId, j.storagePath);
       continue;
     }
     await prisma.$transaction(async (tx) => {
