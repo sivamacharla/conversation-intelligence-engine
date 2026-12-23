@@ -15,6 +15,7 @@ export type ProviderErrorKind =
   | 'context_too_large'
   | 'model_unavailable'
   | 'invalid_output'
+  | 'refused'
   | 'budget_exceeded';
 
 const RETRYABLE: ReadonlySet<ProviderErrorKind> = new Set(['rate_limited', 'unavailable', 'timeout', 'network', 'invalid_output']);
@@ -30,6 +31,7 @@ const MESSAGES: Record<ProviderErrorKind, string> = {
   context_too_large: 'The request is larger than the model accepts.',
   model_unavailable: 'The configured model is not available.',
   invalid_output: 'The provider returned output that does not match the required schema.',
+  refused: 'The model declined to answer this request.',
   budget_exceeded: 'The run budget does not allow another provider call.',
 };
 
@@ -37,14 +39,14 @@ export class ProviderError extends Error {
   constructor(
     readonly kind: ProviderErrorKind,
     /** usage: what the provider reported for a request that was processed but then failed (for example truncated output). */
-    readonly details: { status?: number; retryAfterMs?: number; provider?: string; issues?: string[]; usage?: Usage } = {},
+    readonly details: { status?: number; retryAfterMs?: number; provider?: string; issues?: string[]; usage?: Usage; /** Asking again cannot help, although this kind usually passes. */ final?: boolean } = {},
   ) {
     super(MESSAGES[kind]);
     this.name = 'ProviderError';
   }
 
   get retryable(): boolean {
-    return RETRYABLE.has(this.kind);
+    return RETRYABLE.has(this.kind) && this.details.final !== true;
   }
 }
 

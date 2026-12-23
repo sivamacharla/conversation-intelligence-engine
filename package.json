@@ -25,6 +25,7 @@
     "lint": "eslint . --max-warnings 0",
     "typecheck": "node scripts/run-with-env.mjs pnpm -r typecheck && tsc -p tsconfig.json",
     "test": "node scripts/run-with-env.mjs pnpm -r test",
+    "test:scripts": "node --test \"scripts/test/*.test.mjs\"",
     "test:integration": "node scripts/run-with-env.mjs pnpm --filter @cie/api --filter @cie/worker test:integration",
     "test:e2e": "node scripts/run-with-env.mjs pnpm --filter @cie/web test:e2e",
     "test:load": "node scripts/run-with-env.mjs pnpm --filter @cie/api test:load",
@@ -36,8 +37,10 @@
     "eval:review": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:review",
     "eval:models": "node scripts/run-with-env.mjs pnpm --filter @cie/evals eval:models",
     "benchmark:mock": "node scripts/run-with-env.mjs pnpm --filter @cie/worker benchmark",
+    "benchmark:tenants": "node scripts/run-with-env.mjs pnpm --filter @cie/worker benchmark:tenants",
     "build": "node scripts/run-with-env.mjs pnpm -r build",
-    "audit:deps": "node scripts/run-with-env.mjs pnpm audit --prod"
+    "audit:deps": "node scripts/run-with-env.mjs pnpm audit --prod",
+    "infra:test": "node scripts/test-infra.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

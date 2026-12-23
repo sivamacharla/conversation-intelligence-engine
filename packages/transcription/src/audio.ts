@@ -43,7 +43,22 @@ export function sniffFormat(head: Buffer): AudioFormat | null {
   return head.length >= 4 && frameAt(head, 0) ? 'mp3' : null;
 }
 
+/**
+ * Limits must limit (F03): every comparison with NaN is false, so a duration would pass any of them.
+ * A mistake here is the program's, so it is a RangeError and not a reason to refuse the recording.
+ */
+export function assertAudioLimits(limits: AudioLimits): void {
+  const read = (name: keyof AudioLimits): number => {
+    const value: unknown = typeof limits === 'object' && limits !== null && Object.hasOwn(limits, name) ? limits[name] : undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`audio limit ${name} must be a finite number of milliseconds, zero or more`);
+    return value;
+  };
+  const [min, max] = [read('minDurationMs'), read('maxDurationMs')];
+  if (max === 0 || min > max) throw new RangeError('the longest duration must be above zero and not below the shortest');
+}
+
 export function inspectAudio(data: Buffer, fileName: string | null, limits: AudioLimits = DEFAULT_AUDIO_LIMITS): AudioInfo {
+  assertAudioLimits(limits);
   if (data.length === 0) throw new AudioError('empty_audio');
   const format = sniffFormat(data);
   if (!format) throw new AudioError('unsupported_format');
@@ -71,18 +86,24 @@ interface WavLayout {
  * Finds the format and the audio, and refuses a file whose header contradicts itself or the file.
  * The declared sizes and rates decide the duration, the price and what a provider hears, so none is
  * taken on trust: the RIFF length must be the file's (N401), the byte rate must follow from the
- * sample rate (N402), and the audio must end with a complete sample (N403).
+ * sample rate (N402), and the audio must end with a complete sample (N403). Whatever follows the audio
+ * must be whole chunks up to the end of the file, and there is one format and one audio chunk (F01).
  */
 function wavLayout(b: Buffer): WavLayout {
   const riffEnd = 8 + b.readUInt32LE(4);
   // A RIFF chunk of odd length is followed by one padding byte that its length does not count.
   if (riffEnd !== b.length && riffEnd + (riffEnd % 2) !== b.length) throw new AudioError('corrupted_audio');
   let fmt: Omit<WavLayout, 'dataStart' | 'dataEnd'> | null = null;
-  for (let at = 12; at + 8 <= b.length; ) {
+  let layout: WavLayout | null = null;
+  let at = 12;
+  while (at < b.length) {
+    if (at + 8 > b.length) throw new AudioError('corrupted_audio');
     const id = b.toString('latin1', at, at + 4);
+    if (!/^[\x20-\x7e]{4}$/.test(id)) throw new AudioError('corrupted_audio');
     const size = b.readUInt32LE(at + 4);
     const start = at + 8;
     if (id === 'fmt ') {
+      if (fmt) throw new AudioError('corrupted_audio');
       if (size < 16 || start + 16 > b.length) throw new AudioError('corrupted_audio');
       let tag = b.readUInt16LE(start);
       // WAVE_FORMAT_EXTENSIBLE keeps the real format in its sub-format GUID.
@@ -92,16 +113,18 @@ function wavLayout(b: Buffer): WavLayout {
       if (f.channels < 1 || f.channels > 8 || f.sampleRate < 4_000 || f.sampleRate > 192_000 || !(f.float ? [32] : [8, 16, 24, 32]).includes(f.bits) || f.blockAlign !== (f.channels * f.bits) / 8 || b.readUInt32LE(start + 8) !== f.sampleRate * f.blockAlign) throw new AudioError('corrupted_audio');
       fmt = f;
     } else if (id === 'data') {
-      if (!fmt) throw new AudioError('corrupted_audio');
+      if (!fmt || layout) throw new AudioError('corrupted_audio');
       if (size === 0) throw new AudioError('empty_audio');
-      // Declared longer than the file: an interrupted recording or upload.
       if (start + size > b.length) throw new AudioError('corrupted_audio');
       if (size % fmt.blockAlign !== 0) throw new AudioError('corrupted_audio');
-      return { ...fmt, dataStart: start, dataEnd: start + size };
+      layout = { ...fmt, dataStart: start, dataEnd: start + size };
     }
+    // Declared longer than the file: an interrupted recording or upload.
+    if (start + size > b.length) throw new AudioError('corrupted_audio');
     at = start + size + (size % 2);
   }
-  throw new AudioError('corrupted_audio');
+  if (!layout) throw new AudioError('corrupted_audio');
+  return layout;
 }
 
 function wavInfo(b: Buffer): AudioInfo {
@@ -208,8 +231,8 @@ function mp3Info(b: Buffer): AudioInfo {
   let samples = 0;
   let lost = 0;
   let first: Frame | null = null;
-  /** Where the next frame starts if nothing but frames follows. */
-  let next = at;
+  /** Nothing but zero padding since the last frame, so a frame header here is a frame and not a tag's bytes. */
+  let expected = true;
   while (at + 4 <= end) {
     const f = frameAt(b, at);
     // The same rate as the first frame: random bytes that happen to look like a header rarely match.
@@ -218,17 +241,20 @@ function mp3Info(b: Buffer): AudioInfo {
       frames++;
       samples += f.samples;
       at += f.bytes;
-      next = at;
+      expected = true;
     } else {
-      // A frame that starts right after the last one and does not fit: the end of the call is missing (N404).
-      if (f && first && at === next) throw new AudioError('corrupted_audio');
+      // A frame that starts right after the last one, or after padding (F02), and does not fit: the end of
+      // the call is missing (N404).
+      if (f && first && expected) throw new AudioError('corrupted_audio');
+      if (b[at] !== 0) expected = false;
       at++;
       lost++;
     }
   }
   if (!first || frames < 3) throw new AudioError(end - at < 4 && frames === 0 && lost === 0 ? 'empty_audio' : 'corrupted_audio');
   // Too few bytes left for a whole frame header, but they start one.
-  if (at === next && at < end && b[at] === 0xff && (at + 1 >= end || (b[at + 1]! & 0xe0) === 0xe0)) throw new AudioError('corrupted_audio');
+  while (at < end && b[at] === 0) at++;
+  if (expected && at < end && b[at] === 0xff && (at + 1 >= end || (b[at + 1]! & 0xe0) === 0xe0)) throw new AudioError('corrupted_audio');
   // A little padding between frames is normal; a file that is mostly not frames is not.
   if (lost > (end - 0) * 0.1) throw new AudioError('corrupted_audio');
   return { format: 'mp3', channels: first.channels, sampleRate: first.sampleRate, durationMs: Math.round((samples / first.sampleRate) * 1000) };

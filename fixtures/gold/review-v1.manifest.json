@@ -1,6 +1,6 @@
 {
   "version": "review-v1",
-  "purpose": "for-review",
+  "purpose": "development",
   "cases": 48,
   "sha256": "d69aa1a446ca97daa842a6e153fd288fdc7410bf2972812905f0c20fdd79c8d0",
   "labelledBy": "AI-drafted (Claude, during the release review of this repository)",
@@ -8,6 +8,6 @@
     "status": "unreviewed",
     "reviewers": [],
     "reviewedAt": null,
-    "notes": "Written for two human reviewers who label it without seeing these labels. See fixtures/gold/README.md. Never used to change rules or prompts."
+    "notes": "Not used to change anything until 2026-12-23, then used for error analysis: development since. Written for two human reviewers who label it without seeing these labels. See fixtures/gold/README.md."
   }
 }

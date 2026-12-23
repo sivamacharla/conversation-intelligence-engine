@@ -2,6 +2,9 @@
  * Milestone 4 browser tests, demo sign-in: background uploads, recordings, chat answers built from
  * counted facts, paging, quality, spending limits, administration, small screens and labels.
  */
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LocalStore } from '@cie/storage';
 import { LIMITATIONS } from '@cie/contracts';
 import { createPrismaClient, runAudioJob, runIngestionJob } from '@cie/db';
 import { generateDataset, toJsonl } from '@cie/evals';
@@ -10,6 +13,9 @@ import { createLogger } from '@cie/observability';
 import { MockTranscription, toneWav } from '@cie/transcription';
 import { drainTasks } from '@cie/worker';
 import { expect, test, type Page } from '@playwright/test';
+
+/** Where the API of these tests puts uploads: the default folder, unless the environment names one. */
+const store = new LocalStore(process.env.INGEST_STORAGE_DIR ?? join(tmpdir(), 'cie-uploads'));
 
 const as = (role: string) => new RegExp(`${role} at Harborview`, 'i');
 async function signIn(page: Page, role: string, to: string) {
@@ -45,7 +51,7 @@ test('a background upload is queued, cancelled, or processed by a worker, and th
   const organizationId = await harborview();
   await withDb(async (db) => {
     const job = await db.ingestionJob.findFirstOrThrow({ where: { organizationId, status: 'queued' } });
-    expect(await runIngestionJob(db, organizationId, job.id, DEFAULT_LIMITS)).toBe('completed');
+    expect(await runIngestionJob(db, organizationId, job.id, DEFAULT_LIMITS, { store })).toBe('completed');
   });
   await expect(jobs.locator('li', { hasText: 'calls.jsonl' })).toContainText('Completed', { timeout: 10_000 });
   await jobs.locator('li', { hasText: 'calls.jsonl' }).getByRole('link', { name: 'Batch' }).click();
@@ -70,7 +76,7 @@ test('a recording becomes a transcript; a bad file and a failed job say why', as
   const organizationId = await harborview();
   await withDb(async (db) => {
     const id = async (fileName: string) => (await db.audioJob.findFirstOrThrow({ where: { organizationId, fileName } })).id;
-    expect(await runAudioJob(db, organizationId, await id('call.wav'), 'e2e', new MockTranscription(), { ingest: DEFAULT_LIMITS })).toBe('completed');
+    expect(await runAudioJob(db, organizationId, await id('call.wav'), 'e2e', new MockTranscription(), { store, ingest: DEFAULT_LIMITS })).toBe('completed');
     await db.audioJob.update({ where: { id: await id('quiet.wav') }, data: { status: 'failed', errorCode: 'no_speech', finishedAt: new Date() } });
   });
   await expect(quiet).toContainText('No speech was found in the recording.', { timeout: 10_000 });

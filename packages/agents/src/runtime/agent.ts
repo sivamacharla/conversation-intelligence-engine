@@ -17,8 +17,12 @@ export interface AgentDefinition<I, O, R = O> {
   input: z.ZodType<I>;
   output: z.ZodType<O>;
   outputName: string;
+  /** What the model is asked for, when `output` accepts more so that review() can drop one bad part instead of losing the answer. */
+  asks?: z.ZodType;
   maxOutputTokens: number;
   system: string;
+  /** The fixed part of the task: definitions and instructions. Part of the prompt's hash, like `system`. */
+  rules?: string;
   task(input: I): string;
   data(input: I): unknown;
   /** Checks the answer against the input and returns the cleaned result with any problems. */
@@ -31,6 +35,8 @@ export interface AgentContext {
   timeoutMs?: number;
   /** How many times to ask again when the checks find errors (bounded 0-2). */
   repairAttempts?: number;
+  /** A more specific name for choosing the model (LLM_ROUTES), such as "extraction.revise". */
+  route?: string;
 }
 
 export interface AgentOutcome<R> {
@@ -67,9 +73,11 @@ export async function runAgent<I, O, R>(def: AgentDefinition<I, O, R>, rawInput:
       for (let call = 1; ; call++) {
         const response = await ctx.provider.generate({
           purpose: def.purpose,
+          ...(ctx.route ? { route: ctx.route } : {}),
           messages: buildMessages(def.system, note ? `${def.task(input)}\n\n${note}` : def.task(input), def.data(input)),
           schema: def.output,
           schemaName: def.outputName,
+          ...(def.asks ? { asks: def.asks } : {}),
           maxOutputTokens: def.maxOutputTokens,
           temperature: 0,
           timeoutMs: ctx.timeoutMs ?? 60_000,

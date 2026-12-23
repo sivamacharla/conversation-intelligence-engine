@@ -49,6 +49,7 @@ export { getAnalysisRun, getConversationExtraction, getTaxonomy, listAnalysisRun
 export { cancelAnalysisRun, createAnalysisRun, enqueueTasks, extractionSpecs, replayTask, type CreateRunInput, type TaskSpec } from './analysis/runs';
 export {
   abandonTask,
+  type ClaimedTask,
   claimTask,
   completeTask,
   dbBudgetGate,
@@ -59,14 +60,14 @@ export {
   LeaseLostError,
   llmCallRecorder,
   loadConversationViews,
+  productNames,
   reconcileAnalysis,
   retryDelayMs,
   RunNotActiveError,
+  type TaskFailure,
   writeDiscovery,
   writeExtractions,
   writeUnderLease,
-  type ClaimedTask,
-  type TaskFailure,
 } from './analysis/tasks';
 export { lockRun, withTxRetry } from './analysis/tx';
 export { claimThread, createChatToolBackend, createThread, DEFAULT_THREAD_TITLE, getThread, listThreads, maskQuestion, RATE_MEASURES, recentHistory, releaseThread, saveExchange, THREAD_CLAIM_MS, type ChatBackendOptions, type ChatMessageRow, type Exchange } from './intelligence/chat';
@@ -74,11 +75,10 @@ export { COMPLAINT_DEFINITION, groupRates, intelligenceOverview, NOT_ANALYSED, q
 export { ACTION_TOPIC, decideAction, DEFAULT_APPROVAL_TTL_MS, executeAction, expireActions, generateInsights, getAction, listActions, listInsights, MAX_EXECUTION_ATTEMPTS, proposeAction, type Decision, DEFAULT_EXECUTION_LEASE_MS, reconcileActions, WorkerCrash, type ExecuteOptions } from './intelligence/actions';
 export { exportFeedbackDataset, feedbackSummary, submitFeedback } from './intelligence/feedback';
 export { cancelIngestionJob, createIngestionJob, getIngestionJob, listIngestionJobs, INGESTION_TOPIC, MAX_PENDING_INGESTION_JOBS, reconcileIngestionJobs, runIngestionJob } from './ingestion-jobs';
-export { METRIC_WINDOWS, opsMetrics, type MetricWindow, type OpsMetrics } from './ops-metrics';
+export { METRIC_WINDOWS, opsMetrics, systemLoad, type MetricWindow, type OpsMetrics, type SystemLoad } from './ops-metrics';
 export { assertPaidCallsAllowed, expireReservations, organizationGate, RESERVATION_TTL_MS, reserveSpending, setSpendingLimits, spendingSummary, type SpendingLimits, type SpendingSummary } from './spending';
 export { acceptInvitation, bootstrapOrganization, changePassword, hashPassword, INVITATION_TTL_MS, inviteMember, listMembers, passwordProblem, setMemberRole, verifyLogin, verifyPassword, type LoginResult } from './accounts';
-export { discardFile } from './deletion';
-export { sweepStoredFiles } from './stored-files';
+export { discardUpload, sweepStoredFiles } from './stored-files';
 export { applyRetention, deleteConversation, deleteConversations, deleteOrganization, exportOrganization, REMOVED_ANSWER, setRetention } from './privacy';
 export { TimeIdCursor } from './cursor';
 export { AUDIO_TOPIC, cancelAudioJob, createAudioJob, getAudioJob, listAudioJobs, MAX_AUDIO_ATTEMPTS, MAX_PENDING_AUDIO_JOBS, reconcileAudioJobs, runAudioJob, type AudioJobOptions } from './audio-jobs';

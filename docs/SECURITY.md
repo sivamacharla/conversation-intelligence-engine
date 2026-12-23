@@ -35,7 +35,9 @@ and the output of a model. Who is trusted: the operator of the servers and datab
 | Data kept too long | Retention per organization; deletion of a conversation, or of the organization, removes extractions, quotes, evidence, chat answers that quoted it, references in topics, and corrections and notes about any of these. The audit trail records that it happened, without content | `accounts.test.ts`, `release-cases.test.ts` (P404) |
 | A deletion that races with work in progress | A deletion locks the conversation before it looks for copies; every writer of a quote or reference (answers, insights, extractions, topics, feedback) locks it in the transaction that writes. One of them sees the other. Deleting an organization locks its row first | `release-cases.test.ts` (P401-P403, P406), with the bad order forced |
 | Deleted data coming back | A deletion leaves a marker: a hash of the external id, for 30 days. Retried recordings and resumed uploads received before the deletion leave that conversation out, and a recording is not paid for again | `release-cases.test.ts` (P408) |
-| Raw uploads left behind by a crash | Files are removed after the commit. A worker with `INGEST_STORAGE_DIR` set also removes, every 15 s, uploads older than an hour that no waiting or running job refers to | `release-cases.test.ts` (P407), `smoke-prod.mjs --faults` |
+| One organization reaching another's upload | The owner is part of the storage key and is checked against the job before anything is read or removed; a key that leaves its folder is refused. In the AWS configuration the API cannot read uploads at all | `packages/storage/test/store.test.ts`, `object-storage.test.ts` |
+| An upload changed or damaged in storage | Its SHA-256 is saved with the job and compared over the whole file before the first row is stored or a transcription is paid for | `object-storage.test.ts` |
+| Raw uploads left behind by a crash | Files are removed after the commit. A worker with its own folder or bucket also removes, every 15 s, uploads older than an hour that no waiting or running job refers to | `release-cases.test.ts` (P407), `smoke-prod.mjs --faults` |
 | Unbounded answers of outside services | Model answers are read up to 4 MB and transcriptions up to 32 MB and 20,000 turns; then the connection is closed | `n-cases.test.ts` (P413) |
 | A compromised service container | No shell or package manager, read-only file system, no capabilities, uid without privileges; the database role cannot change the schema; database and queue have no route to the internet | `scripts/smoke-prod.mjs --faults` |
 | Demo login left on in production | Config refuses `DEMO_LOGIN_ENABLED=true` with `NODE_ENV=production`, and the default is off | `config.test.ts` |
@@ -54,6 +56,8 @@ and the output of a model. Who is trusted: the operator of the servers and datab
 | Role escalation on actions | `actions:propose` (admin, analyst) and `actions:approve` (admin, approver) are separate; analysts cannot approve their own proposals | API role tests |
 | Feedback used to plant data | Feedback targets must belong to the caller's organization (chat answers: the caller's own); corrections and notes are redacted; one row per user and target | API feedback tests |
 | Asynchronous uploads | Stored with `0600` permissions under a random name in a `0700` directory; path never returned; files removed when the job ends; at most 5 pending jobs per organization; the uploader's role is re-checked in every write transaction; a missing file fails one job instead of crashing the worker | `apps/api/test/integration/ingestion-jobs.test.ts`, `apps/worker/test/integration/ingestion-jobs.test.ts` |
+| A second model as a way round a limit | A fallback runs only after outages, never after a refusal, a bad answer or a spending limit; it is held, priced and recorded like any call | `packages/providers/test/models.test.ts` |
+| Metrics leaking content | Service metrics are fixed names and numbers; a name that could carry data is refused | `emf.test.ts`, `operations.test.ts` |
 | Trace data leaking content | Spans carry route templates, statuses, ids, counts and error kinds only | test asserts no transcript text, bearer token or query string in exported span attributes |
 | Unpriced model with a cost limit | A run or call with `maxCostUsd` and no configured price is refused (fail closed); an invalid `LLM_PRICES` stops startup | provider budget tests, `analysis.test.ts` |
 | Secrets in repo | `.env` is git-ignored. `.env.example` holds only local placeholders. No API keys are required anywhere | manual review |
@@ -116,13 +120,17 @@ Masking is pattern-based (`packages/ingestion/src/redact.ts`), so it is not comp
 - **No MFA, SSO or password reset by email.** An administrator removes and invites someone again who
   lost their password. There is no check against lists of leaked passwords.
 - **Uploads are not scanned for malware.** They are parsed as text or audio and never executed.
-- **Uploads for workers need a shared folder** (`INGEST_STORAGE_DIR`). Object storage is not built. The folder must
-  belong to one database: the workers remove files there that their own database does not know.
+- **Storage for uploads must belong to one database** (a folder, or an S3 bucket or prefix): the workers remove files there
+  that their own database does not know.
 - **What deletion cannot find.** A question a person typed about a customer, the title of a chat, a decision note on
   an action, or a model's paraphrase in a proposal is not linked to the conversation. Counts in insights stay, as
   they name nobody, and so do the random ids of deleted conversations in run records and the audit trail. Deleting a conversation does not stop anyone from uploading it again on purpose.
-- **Files wait unencrypted by the application** in that folder until a worker has read them (`0600` in
-  a `0700` folder). Use an encrypted volume. The same holds for the database.
+- **Files wait unencrypted by the application** until a worker has read them (`0600` in a `0700` folder). Use an encrypted
+  volume, or S3, which encrypts them (`S3_KMS_KEY_ID` for a key of your own). The same holds for the database.
+- **Injected text is recognised by patterns, and new wordings pass.** On the final set none of 5 was flagged. Nothing wrong was
+  accepted from them, but the mock cannot be talked into anything; how a real model behaves is not measured.
+- **The AWS configuration has not been reviewed by a second person** and never applied. What was checked, and the accepted
+  findings of the scanner with their reasons, is in [AWS.md](AWS.md) and in the code.
 - **A model chooses which facts to show.** It cannot state anything false about them, but it could
   leave a relevant one out. The sources list shows everything the tools returned.
 - **Significance is not importance,** and correlation is not cause. The app says the second; people

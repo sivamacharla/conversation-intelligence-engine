@@ -2,14 +2,18 @@ import { z } from 'zod';
 import { Count, CountRecord, Instant, Uuid } from './common';
 import { AGENT_RUN_STATUSES, AGENT_TASK_STATUSES } from './state-machine';
 
-/** Hard ceilings for one analysis run. The defaults are deliberately small. */
+/**
+ * Hard ceilings for one analysis run. The defaults are deliberately small, but enough for a run of the
+ * largest size: about 3,800 tokens per conversation without thinking, as much again when claims are
+ * looked at twice.
+ */
 export const ANALYSIS_LIMITS = {
   maxConversations: 500,
   conversationsPerTask: 10,
   maxRequests: 5_000,
-  maxTokens: 5_000_000,
+  maxTokens: 10_000_000,
   defaultMaxRequests: 1_500,
-  defaultMaxTokens: 2_000_000,
+  defaultMaxTokens: 4_000_000,
 } as const;
 
 export const CreateAnalysisRunBody = z

@@ -27,7 +27,7 @@ Base URL in development: `http://127.0.0.1:4010`. The web app reaches it through
 | Method | Path | Permission | Notes |
 | --- | --- | --- | --- |
 | GET | `/health/live` | none | Process is up |
-| GET | `/health/ready` | none | Database reachable (`503` otherwise) |
+| GET | `/health/ready` | none | Database reachable (`503` otherwise). `checks.storage` says whether uploads can be stored; it is asked every 30 s and does not make the API unready |
 | GET | `/v1/auth/demo-users` | none | Demo mode only |
 | POST | `/v1/auth/demo-login` | none | Rate-limited (default 20/min per IP) |
 | GET | `/v1/auth/mode` | none | `demo` or `password` |
@@ -146,7 +146,7 @@ Request body (unknown keys are rejected):
   "scope": { "latest": 200 },
   "taxonomyVersionId": "optional: reuse a taxonomy and skip discovery",
   "options": { "sampleSize": 60, "maxTopics": 12, "criticRounds": 1, "seed": 1 },
-  "budget": { "maxRequests": 1500, "maxTokens": 2000000 }
+  "budget": { "maxRequests": 1500, "maxTokens": 4000000 }
 }
 ```
 
@@ -178,7 +178,7 @@ and `evidence`: `{ segmentId, segmentIndex, start, end, quote }` where
 ### Asynchronous uploads
 
 `POST /v1/ingestion/jobs` takes the same multipart body as `/v1/ingestion/batches`. The file is
-streamed to disk (hashed and size-checked on the way, so memory stays flat) and recorded as a queued
+streamed to the upload storage (hashed and size-checked on the way, so memory stays flat) and recorded as a queued
 job; the worker ingests it with the normal ingestion service and removes the file. Poll
 `GET /v1/ingestion/jobs/:id` until `status` is `completed` or `failed`, then read the batch.
 
@@ -192,8 +192,10 @@ job; the worker ingests it with the normal ingestion service and removes the fil
   retried (3 attempts in all). While the storage itself cannot be reached the job waits, for up to an hour,
   with `storage_unavailable`; that does not use up its attempts. A worker that dies mid-job is detected by its stopped heartbeat and
   the job is queued again; the batch is idempotent on the job id, so it is never ingested twice.
-- The stored path is never returned. The API and worker must share the storage directory
-  (`INGEST_STORAGE_DIR`, default the OS temp directory); see SECURITY.md.
+- Before the first row is stored, the worker compares the file with its checksum. A damaged one is tried again and
+  then fails with `upload_damaged`; one that is gone fails at once with `upload_missing`.
+- Where the file waits is never returned. The API and worker must share the storage: a folder
+  (`INGEST_STORAGE_DIR`, default the OS temp directory) or an S3 bucket (`STORAGE_DRIVER=s3`).
 
 ### Recordings
 

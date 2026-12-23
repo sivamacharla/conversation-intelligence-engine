@@ -1,5 +1,5 @@
 import { mockHandlers, promptRegistry } from '@cie/agents';
-import { type LlmProvider, type PriceTable, BudgetTracker, costOf, MockProvider, ProviderError, reservationTokens, withBudget } from '@cie/providers';
+import { type LlmProvider, type PriceTable, BudgetTracker, costOf, mapModels, MockProvider, outputAllowance, ProviderError, reservationTokens, withBudget, type RoutedProvider } from '@cie/providers';
 import { createHash } from 'node:crypto';
 import { GOLD_EVAL_VERSION, GOLD_TAXONOMY, loadGold, pickCases, runGoldEval, type CaseRun, type GoldManifest, type GoldReport } from './gold';
 
@@ -15,7 +15,7 @@ export interface Approval {
 }
 
 export interface CostEstimate {
-  /** One extraction and one review per case, with full-length answers. */
+  /** Every call answered the first time, but each one writing as much as it may, thinking included. */
   typicalUsd: number;
   /** Every case takes every repair, round and retry. Not a forecast: the limit that cannot be passed without the cap. */
   worstUsd: number;
@@ -27,22 +27,23 @@ export interface CostEstimate {
  * price is missing.
  */
 export async function estimateCost(path: string, providers: readonly LlmProvider[], prices: PriceTable, limit?: number): Promise<CostEstimate> {
-  const requests: Array<{ inputTokens: number; outputTokens: number }> = [];
+  const requests: Array<{ route: string; purpose: string; inputTokens: number; maxOutputTokens: number }> = [];
   const mock = new MockProvider({ handlers: mockHandlers });
-  const recording: LlmProvider = { name: mock.name, model: mock.model, generate: (r) => (requests.push({ inputTokens: reservationTokens(r), outputTokens: r.maxOutputTokens }), mock.generate(r)) };
+  const recording: LlmProvider = { name: mock.name, model: mock.model, generate: (r) => (requests.push({ route: r.route ?? r.purpose, purpose: r.purpose, inputTokens: reservationTokens(r), maxOutputTokens: r.maxOutputTokens }), mock.generate(r)) };
   await runGoldEval({ path, limit, provider: recording });
   const cases = pickCases(loadGold(path), limit).length;
-  const largest = { inputTokens: Math.max(...requests.map((r) => r.inputTokens)), outputTokens: Math.max(...requests.map((r) => r.outputTokens)) };
   const total: CostEstimate = { typicalUsd: 0, worstUsd: 0 };
   for (const p of providers) {
     if (p.name === 'mock') continue;
-    const cost = (t: { inputTokens: number; outputTokens: number }) => {
-      const c = costOf(prices, p.model, t);
-      if (c === null) throw new Error(`No price is configured for ${p.model} (LLM_PRICES), so its cost cannot be limited.`);
+    // Each call at the price of the model it goes to, with everything that model may write, thinking included.
+    const costs = requests.map((r) => {
+      const model = (p as Partial<RoutedProvider>).routes?.get(r.route) ?? (p as Partial<RoutedProvider>).routes?.get(r.purpose) ?? p;
+      const c = costOf(prices, model.model, { inputTokens: r.inputTokens, outputTokens: outputAllowance(model, r) });
+      if (c === null) throw new Error(`No price is configured for ${model.model} (LLM_PRICES), so its cost cannot be limited.`);
       return c;
-    };
-    total.typicalUsd += requests.reduce((n, r) => n + cost(r), 0);
-    total.worstUsd += cases * MAX_CALLS_PER_CASE * cost(largest);
+    });
+    total.typicalUsd += costs.reduce((n, c) => n + c, 0);
+    total.worstUsd += cases * MAX_CALLS_PER_CASE * Math.max(...costs);
   }
   return total;
 }
@@ -51,7 +52,7 @@ export interface Comparison {
   set: string;
   approvedUsd: number | null;
   spentUsd: number;
-  results: Array<{ provider: string; model: string; report: GoldReport | null; stopped: string | null; costUsd: number; /** Cases answered by this run and by earlier ones. */ ran: number; reused: number }>;
+  results: Array<{ provider: string; model: string; /** The model that reviews, when it is another one. */ critic: string | null; report: GoldReport | null; stopped: string | null; costUsd: number; /** Cases answered by this run and by earlier ones. */ ran: number; reused: number }>;
 }
 
 /** Where a run keeps its answers, so that one that stops (limit, crash, network) is continued instead of paid for again. */
@@ -60,9 +61,10 @@ export interface RunStore {
   append(key: string, run: CaseRun): void;
 }
 
-/** Answers may be reused only for the same model, cases, prompts, topics and scoring version. */
+/** Answers may be reused only for the same models and settings, cases, prompts, topics and scoring version. */
 export function runKey(provider: LlmProvider, manifest: GoldManifest): string {
-  const content = JSON.stringify([GOLD_EVAL_VERSION, provider.name, provider.model, manifest.sha256, promptRegistry(), GOLD_TAXONOMY]);
+  const routes = [...((provider as Partial<RoutedProvider>).routes ?? [])].map(([purpose, p]) => [purpose, p.model, p.settings]);
+  const content = JSON.stringify([GOLD_EVAL_VERSION, provider.name, provider.model, provider.settings, routes, manifest.sha256, promptRegistry(), GOLD_TAXONOMY]);
   return `${manifest.version}-${provider.name}-${provider.model.replace(/[^A-Za-z0-9.-]+/g, '_').slice(0, 60)}-${createHash('sha256').update(content).digest('hex').slice(0, 12)}`;
 }
 
@@ -82,7 +84,7 @@ export async function compareModels(options: { path: string; manifest: GoldManif
   for (const provider of providers) {
     if (provider.name === 'mock') {
       const report = await runGoldEval({ path, manifest, provider, limit });
-      results.push({ provider: provider.name, model: provider.model, report, stopped: null, costUsd: 0, ran: report.cases.length, reused: 0 });
+      results.push({ provider: provider.name, model: provider.model, critic: null, report, stopped: null, costUsd: 0, ran: report.cases.length, reused: 0 });
       continue;
     }
     const tracker = new BudgetTracker({ maxRequests: 100_000, maxInputTokens: 1e9, maxOutputTokens: 1e9, maxCostUsd: Math.max(0, left) }, prices);
@@ -97,7 +99,7 @@ export async function compareModels(options: { path: string; manifest: GoldManif
         path,
         manifest,
         limit,
-        provider: withBudget(provider, tracker),
+        provider: mapModels(provider, (p) => withBudget(p, tracker)),
         done,
         onCase: (run) => {
           ran++;
@@ -111,7 +113,7 @@ export async function compareModels(options: { path: string; manifest: GoldManif
     // A cost that is not known counts as everything that was left (fail closed).
     const spent = tracker.used.costUsd ?? Math.max(0, left);
     left -= spent;
-    results.push({ provider: provider.name, model: provider.model, report, stopped, costUsd: spent, ran, reused: done.size });
+    results.push({ provider: provider.name, model: provider.model, critic: (provider as Partial<RoutedProvider>).routes?.get('critic.review')?.model ?? null, report, stopped, costUsd: spent, ran, reused: done.size });
   }
   return { set: manifest.version, approvedUsd: approval?.maxCostUsd ?? null, spentUsd: results.reduce((n, r) => n + r.costUsd, 0), results };
 }

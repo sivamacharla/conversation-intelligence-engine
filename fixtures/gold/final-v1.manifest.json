@@ -1,0 +1,13 @@
+{
+  "version": "final-v1",
+  "purpose": "final",
+  "cases": 70,
+  "sha256": "8abe9ee22938f6107fbd47f51fff13c39cf1853ecd1ca46898e6c81918973a21",
+  "labelledBy": "AI-drafted (Claude), after the rules and prompts it measures were frozen",
+  "review": {
+    "status": "unreviewed",
+    "reviewers": [],
+    "reviewedAt": null,
+    "notes": "Final set. Written after the rules and prompts were frozen (2026-12-23) and never used to change them. Labels follow docs/evaluation/ANNOTATION_GUIDE.md and wait for two human reviewers."
+  }
+}

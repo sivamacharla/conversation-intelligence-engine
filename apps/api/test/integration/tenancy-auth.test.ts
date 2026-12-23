@@ -231,7 +231,7 @@ describe('request hygiene', () => {
   });
 
   it('reports readiness against the real database and returns JSON errors for unknown routes', async () => {
-    expect((await app.inject({ method: 'GET', url: '/health/ready' })).json()).toEqual({ status: 'ready', checks: { database: 'ok' } });
+    expect((await app.inject({ method: 'GET', url: '/health/ready' })).json()).toEqual({ status: 'ready', checks: { database: 'ok', storage: 'ok' } });
     const missing = await app.inject({ method: 'GET', url: '/v1/nope' });
     expect(missing.statusCode).toBe(404);
     expect(missing.json<{ error: { code: string } }>().error.code).toBe('not_found');

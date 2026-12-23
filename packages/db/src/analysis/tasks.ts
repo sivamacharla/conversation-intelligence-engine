@@ -279,8 +279,8 @@ export function dbBudgetGate(
 ): BudgetGate {
   const prices = run.prices ?? {};
   const micros = (usd: number | null) => (usd === null ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(usd * 1_000_000)));
-  assertBudget({ maxRequests: run.maxRequests, maxInputTokens: run.maxTokens, maxOutputTokens: run.maxTokens, maxCostUsd: run.maxCostUsd });
-  const maxCostMicros = run.maxCostUsd === undefined ? null : Math.floor(run.maxCostUsd * 1_000_000);
+  const limits = assertBudget({ maxRequests: run.maxRequests, maxInputTokens: run.maxTokens, maxOutputTokens: run.maxTokens, maxCostUsd: run.maxCostUsd });
+  const maxCostMicros = limits.maxCostUsd === undefined ? null : Math.floor(limits.maxCostUsd * 1_000_000);
   return {
     async hold(model, estimatedInput, maxOutput) {
       const worst = reservationSize(estimatedInput, maxOutput);
@@ -291,7 +291,7 @@ export function dbBudgetGate(
       const updated = await prisma.$executeRaw`
         UPDATE agent_runs SET llm_requests = llm_requests + 1, llm_tokens = llm_tokens + ${held}, llm_cost_micros = llm_cost_micros + ${heldCost}
         WHERE id = ${run.runId}::uuid AND organization_id = ${run.organizationId}::uuid AND status = 'running'
-          AND llm_requests + 1 <= ${run.maxRequests} AND llm_tokens + ${held} <= ${run.maxTokens}
+          AND llm_requests + 1 <= ${limits.maxRequests} AND llm_tokens + ${held} <= ${limits.maxInputTokens}
           AND (${maxCostMicros}::bigint IS NULL OR llm_cost_micros + ${heldCost} <= ${maxCostMicros}::bigint)`;
       if (updated !== 1) {
         const current = await prisma.agentRun.findFirst({ where: { id: run.runId, organizationId: run.organizationId }, select: { status: true } });
@@ -483,6 +483,17 @@ export async function writeExtractions(tx: Prisma.TransactionClient, task: Claim
   if (evidence.length) await tx.evidenceSpan.createMany({ data: evidence });
   if (assignments.length) await tx.topicAssignment.createMany({ data: assignments });
   return fresh.length;
+}
+
+/**
+ * The organization's product names, most used first: what the product of a conversation can be. The
+ * names come from uploaded files, so they are data to the model like any transcript. More names than
+ * `limit` are not a catalogue but free text, and then the model is not held to them.
+ */
+export async function productNames(prisma: PrismaClient, organizationId: string, limit: number): Promise<string[]> {
+  const rows = await prisma.conversation.groupBy({ by: ['product'], where: { organizationId, product: { not: null } }, _count: { _all: true }, orderBy: [{ _count: { product: 'desc' } }, { product: 'asc' }], take: limit + 1 });
+  const names = rows.map((r) => r.product!.trim()).filter((n) => n.length > 0 && n.length <= 120);
+  return rows.length > limit ? [] : names;
 }
 
 /** Conversations in a task that already have an extraction in this run (from an earlier attempt). */

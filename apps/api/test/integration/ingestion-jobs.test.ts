@@ -7,6 +7,7 @@ import { IngestionJobDto } from '@cie/contracts';
 import { MAX_PENDING_INGESTION_JOBS, runIngestionJob, type SeededTenant } from '@cie/db';
 import { DEFAULT_LIMITS } from '@cie/ingestion';
 import { initTracing, InMemorySpanExporter, type TracingHandle } from '@cie/observability';
+import { LocalStore } from '@cie/storage';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CEDAR, createTestApp, db, get, HARBOR, jsonl, login, multipartBody, resetData, row, smokeJsonl, upload, type TestApp } from './helpers';
@@ -25,7 +26,11 @@ const uploadJob = (token: string, fileName: string, content: Buffer | string, ke
   return target().inject({ method: 'POST', url: '/v1/ingestion/jobs', payload: body.payload, headers: { ...body.headers, authorization: `Bearer ${token}`, ...(key ? { 'idempotency-key': key } : {}) } });
 };
 const small = (n: number) => jsonl(Array.from({ length: 3 }, (_, i) => row(`job-${n}-${i}`)));
-const storedFiles = () => readdirSync(storage).length;
+/** Every file below the storage folder, half-written ones included. */
+const storedFiles = () => readdirSync(storage, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
+const store = new LocalStore(storage);
+/** A job holds a key; where that is depends on the storage. */
+const fileOf = (row: { storagePath: string }) => join(storage, row.storagePath);
 
 beforeAll(async () => {
   tracing = initTracing({ serviceName: 'cie-api-test', exporter: spans, simple: true });
@@ -52,9 +57,10 @@ describe('asynchronous ingestion', () => {
     const { job } = res.json<{ job: IngestionJobDto; replayed: boolean }>();
     expect(IngestionJobDto.parse(job)).toMatchObject({ status: 'queued', byteSize: content.length, sha256: createHash('sha256').update(content).digest('hex'), batchId: null });
     const row = await db().ingestionJob.findUniqueOrThrow({ where: { id: job.id } });
-    expect(existsSync(row.storagePath)).toBe(true);
+    expect(existsSync(fileOf(row))).toBe(true);
+    expect(row.storagePath).toMatch(new RegExp(`^org/${tenants.harborview!.organizationId}/`));
 
-    const outcome = await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS);
+    const outcome = await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS, { store });
     expect(outcome).toBe('completed');
     const done = IngestionJobDto.parse((await get(app, analyst, `/v1/ingestion/jobs/${job.id}`)).json());
     expect(done).toMatchObject({ status: 'completed', attempts: 1 });
@@ -65,9 +71,9 @@ describe('asynchronous ingestion', () => {
     expect(batch.status).toBe(expected.status);
     expect(batch.counts).toEqual(expected.counts);
     expect(batch.counts.totalRows).toBe(100);
-    expect(existsSync(row.storagePath)).toBe(false);
+    expect(existsSync(fileOf(row))).toBe(false);
     // A duplicate queue message does nothing.
-    expect(await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS)).toBe('skipped');
+    expect(await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS, { store })).toBe('skipped');
   });
 
   it('carries the request trace to the queued work', async () => {
@@ -126,10 +132,10 @@ describe('asynchronous ingestion', () => {
     expect((await get(app, other, `/v1/ingestion/jobs/${job.id}`)).statusCode).toBe(404);
     const userId = tenants.harborview!.users[HARBOR.analyst]!.userId;
     await db().membership.updateMany({ where: { userId, organizationId: tenants.harborview!.organizationId }, data: { role: 'viewer' } });
-    expect(await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS)).toBe('failed');
+    expect(await runIngestionJob(db(), tenants.harborview!.organizationId, job.id, DEFAULT_LIMITS, { store })).toBe('failed');
     const failed = await db().ingestionJob.findUniqueOrThrow({ where: { id: job.id } });
     expect(failed).toMatchObject({ status: 'failed', errorCode: 'authorization_revoked' });
-    expect(existsSync(failed.storagePath)).toBe(false);
+    expect(existsSync(fileOf(failed))).toBe(false);
     expect(await db().conversation.count({ where: { externalId: { startsWith: 'job-40-' } } })).toBe(0);
   });
 });

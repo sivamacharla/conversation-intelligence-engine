@@ -19,6 +19,7 @@
     "@cie/ingestion": "workspace:*",
     "@cie/observability": "workspace:*",
     "@cie/providers": "workspace:*",
+    "@cie/storage": "workspace:*",
     "@cie/transcription": "workspace:*",
     "@fastify/cookie": "11.1.6",
     "@fastify/cors": "11.4.3",

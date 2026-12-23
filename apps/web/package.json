@@ -25,6 +25,7 @@
     "@cie/evals": "workspace:*",
     "@cie/ingestion": "workspace:*",
     "@cie/observability": "workspace:*",
+    "@cie/storage": "workspace:*",
     "@cie/transcription": "workspace:*",
     "@cie/worker": "workspace:*",
     "@playwright/test": "1.66.1",

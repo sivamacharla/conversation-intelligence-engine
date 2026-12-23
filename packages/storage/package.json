@@ -1,0 +1,24 @@
+{
+  "name": "@cie/storage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Where uploads wait for a worker: a folder for development, S3-compatible object storage for deployment.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./test/fake-s3.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1195.0",
+    "@aws-sdk/lib-storage": "3.1195.0",
+    "@cie/contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "fast-check": "5.0.1"
+  }
+}

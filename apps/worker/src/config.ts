@@ -1,7 +1,10 @@
 import { setVariables } from '@cie/contracts';
 import { DEFAULT_LIMITS, type IngestionLimits } from '@cie/ingestion';
 import { pricesFromEnv, providerConfigFromEnv, type PriceTable, type ProviderConfig } from '@cie/providers';
+import { storageConfigFromEnv, type StorageConfig } from '@cie/storage';
 import { transcriptionConfigFromEnv, type TranscriptionConfig } from '@cie/transcription';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
 const Env = z.object({
@@ -40,11 +43,12 @@ const Env = z.object({
   /** Conversations extracted at once inside one task. */
   EXTRACTION_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  /** The API's upload folder. When set, uploads left behind by a process that died are removed from it. */
-  INGEST_STORAGE_DIR: z.string().min(1).optional(),
   INGEST_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).max(200 * 1024 * 1024).default(DEFAULT_LIMITS.maxUploadBytes),
   INGEST_MAX_ROWS: z.coerce.number().int().min(1).max(200_000).default(DEFAULT_LIMITS.maxRows),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().url().optional(),
+  /** "emf" writes service metrics to the log, where CloudWatch picks them up. */
+  METRICS: z.enum(['off', 'emf']).default('off'),
+  METRICS_ENVIRONMENT: z.string().regex(/^[a-z0-9-]{1,32}$/).default('local'),
 });
 
 export interface WorkerConfig extends z.infer<typeof Env> {
@@ -52,6 +56,7 @@ export interface WorkerConfig extends z.infer<typeof Env> {
   prices: PriceTable;
   ingest: IngestionLimits;
   transcription: TranscriptionConfig;
+  storage: StorageConfig;
 }
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
@@ -60,6 +65,10 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     // Name the variables, never their values.
     throw new Error(`Invalid worker configuration: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   }
+  const storage = storageConfigFromEnv(env, resolve(join(tmpdir(), 'cie-uploads')));
+  // A worker that looks in a folder of its own would find none of the uploads.
+  if (parsed.data.NODE_ENV === 'production' && storage.driver === 'local' && !storage.explicit) throw new Error('INGEST_STORAGE_DIR or STORAGE_DRIVER=s3 is required in production, the same as for the API');
+  if (parsed.data.NODE_ENV === 'production' && storage.driver === 's3' && storage.endpoint && !storage.endpoint.startsWith('https://')) throw new Error('S3_ENDPOINT must use https in production');
   if (parsed.data.HEARTBEAT_MS * 2 > parsed.data.TASK_LEASE_MS) throw new Error('HEARTBEAT_MS must be at most half of TASK_LEASE_MS');
-  return { ...parsed.data, provider: providerConfigFromEnv(env), prices: pricesFromEnv(env), transcription: transcriptionConfigFromEnv(env), ingest: { ...DEFAULT_LIMITS, maxUploadBytes: parsed.data.INGEST_MAX_UPLOAD_BYTES, maxRows: parsed.data.INGEST_MAX_ROWS } };
+  return { ...parsed.data, provider: providerConfigFromEnv(env), prices: pricesFromEnv(env), transcription: transcriptionConfigFromEnv(env), storage, ingest: { ...DEFAULT_LIMITS, maxUploadBytes: parsed.data.INGEST_MAX_UPLOAD_BYTES, maxRows: parsed.data.INGEST_MAX_ROWS } };
 }

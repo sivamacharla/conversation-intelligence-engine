@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { createPrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
-import { createLogger, initTracing } from '@cie/observability';
+import { createEmfMetrics, createLogger, initTracing } from '@cie/observability';
+import { MODEL_METRICS } from '@cie/providers';
 import { loadWorkerConfig } from './config';
 import { redisConnection } from './queue';
 import { startWorker } from './worker';
@@ -11,7 +12,8 @@ const tracing = initTracing({ serviceName: 'cie-worker', endpoint: config.OTEL_E
 const logger = createLogger({ name: 'cie-worker', level: config.LOG_LEVEL, scrub: scrubPii });
 const prisma = createPrismaClient(config.DATABASE_URL, (level, category, target, sqlState) => logger[level]({ target, category, sqlState }, 'prisma event'));
 
-const worker = await startWorker({ config, prisma, logger, connection: redisConnection(config.REDIS_URL) });
+const metrics = config.METRICS === 'emf' ? createEmfMetrics({ service: 'worker', environment: config.METRICS_ENVIRONMENT, always: ['TasksSucceeded', 'TasksFailed', 'TasksRetried', 'StorageErrors', ...(config.provider.provider === 'mock' ? [] : MODEL_METRICS)] }) : undefined;
+const worker = await startWorker({ config, prisma, logger, connection: redisConnection(config.REDIS_URL), ...(metrics ? { metrics } : {}) });
 
 const health = config.WORKER_HEALTH_PORT
   ? createServer((_req, res) => {

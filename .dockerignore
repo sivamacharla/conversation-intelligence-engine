@@ -18,3 +18,7 @@ backups
 fixtures/generated
 infra/docker/certs
 !docs/evaluation
+
+# Terraform is not part of any image, and `terraform init` puts hundreds of megabytes of plugins beside it.
+infra/terraform
+**/.terraform

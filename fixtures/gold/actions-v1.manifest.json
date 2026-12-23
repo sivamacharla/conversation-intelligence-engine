@@ -1,0 +1,13 @@
+{
+  "version": "actions-v1",
+  "purpose": "development",
+  "cases": 24,
+  "sha256": "a1835319bbc6ae6ad4d983336cdfaf355e3fcb4d40d2f6604dd151e290c5e033",
+  "labelledBy": "AI-drafted (Claude)",
+  "review": {
+    "status": "unreviewed",
+    "reviewers": [],
+    "reviewedAt": null,
+    "notes": "Which kinds of action and which teams are reasonable for an insight. Several can be."
+  }
+}

@@ -1,4 +1,5 @@
 import { ProviderError, type ProviderErrorKind } from './errors';
+import { outputAllowance } from './settings';
 import { normalizeUsage, reservationTokens, type GenerateRequest, type GenerateResult, type LlmProvider, type Usage } from './types';
 
 /** Limits for one run. Every limit is checked before a call is sent, against its worst case. */
@@ -86,15 +87,26 @@ const MANDATORY = ['maxRequests', 'maxInputTokens', 'maxOutputTokens'] as const;
  * Limits must be finite and non-negative. A limit that is not a number would never be reached, and a
  * missing one would not limit anything (N406), so the three mandatory limits must be there. An
  * unknown name is refused too: it is a limit somebody meant to set.
+ *
+ * Only the budget's own properties count (F04). An inherited limit was read when limiting but not when
+ * checking, so an inherited NaN limited nothing. Each limit is read once and the result is a frozen
+ * copy: what was checked is what applies, whatever happens to the object afterwards.
  */
-export function assertBudget(budget: Budget): void {
+export function assertBudget(budget: Budget): Readonly<Budget> {
   if (typeof budget !== 'object' || budget === null) throw new RangeError('a budget is required');
-  for (const name of MANDATORY) if (budget[name] === undefined) throw new RangeError(`budget limit ${name} is missing`);
-  for (const [name, value] of Object.entries(budget) as Array<[string, unknown]>) {
-    if (name !== 'maxCostUsd' && !(MANDATORY as readonly string[]).includes(name)) throw new RangeError(`unknown budget limit ${name}`);
-    if (name === 'maxCostUsd' && value === undefined) continue;
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`budget limit ${name} must be a finite, non-negative number`);
+  const names = Reflect.ownKeys(budget);
+  for (const name of MANDATORY) if (!names.includes(name)) throw new RangeError(`budget limit ${name} is missing`);
+  if (!names.includes('maxCostUsd') && 'maxCostUsd' in budget) throw new RangeError('budget limit maxCostUsd is inherited, so it would not be enforced');
+  const checked: Partial<Record<keyof Budget, number>> = {};
+  for (const name of names) {
+    if (name !== 'maxCostUsd' && !(MANDATORY as readonly PropertyKey[]).includes(name)) throw new RangeError(`unknown budget limit ${String(name)}`);
+    const value: unknown = budget[name as keyof Budget];
+    if (value === undefined && name === 'maxCostUsd') continue;
+    if (value === undefined) throw new RangeError(`budget limit ${String(name)} is missing`);
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`budget limit ${String(name)} must be a finite, non-negative number`);
+    checked[name as keyof Budget] = value;
   }
+  return Object.freeze(checked as Budget);
 }
 
 /**
@@ -121,11 +133,13 @@ export class BudgetTracker implements BudgetGate {
   /** Held by calls in flight, so concurrent calls cannot together overrun a limit. */
   private readonly held = { requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
+  readonly budget: Readonly<Budget>;
+
   constructor(
-    readonly budget: Budget,
+    budget: Budget,
     private readonly prices: PriceTable = {},
   ) {
-    assertBudget(budget);
+    this.budget = assertBudget(budget);
   }
 
   costOf(model: string, usage: Pick<Usage, 'inputTokens' | 'outputTokens'>): number | null {
@@ -207,10 +221,11 @@ export function withBudget(provider: LlmProvider, gate: BudgetGate): LlmProvider
   return {
     name: provider.name,
     model: provider.model,
+    settings: provider.settings,
     async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
       // A request that is already cancelled holds nothing and reaches no provider (E06).
       if (request.signal?.aborted) throw new ProviderError('aborted', { provider: provider.name });
-      const hold = await gate.hold(provider.model, reservationTokens(request), request.maxOutputTokens);
+      const hold = await gate.hold(provider.model, reservationTokens(request), outputAllowance(provider, request));
       // Reserving can take time (a database gate). A request cancelled meanwhile is never sent, so
       // the provider cannot bill it and nothing is charged (M313).
       if (request.signal?.aborted) {

@@ -1,0 +1,6 @@
+# Copy to portfolio.backend.hcl (git-ignored) and fill in the bucket made in README.md, step 1.
+bucket       = "<your-state-bucket>"
+key          = "cie/portfolio.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

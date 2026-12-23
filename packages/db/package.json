@@ -25,6 +25,7 @@
     "@cie/ingestion": "workspace:*",
     "@cie/observability": "workspace:*",
     "@cie/providers": "workspace:*",
+    "@cie/storage": "workspace:*",
     "@cie/transcription": "workspace:*",
     "@prisma/client": "6.19.3",
     "zod": "4.6.7"

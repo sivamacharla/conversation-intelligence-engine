@@ -2,18 +2,19 @@ import { readFileSync } from 'node:fs';
 import { extractWithCritic, mockHandlers, suspectedInjectionSegmentIds, type ConversationView, type ExtractionRecord, type TaxonomyTopic } from '@cie/agents';
 import { wilson } from '@cie/contracts';
 import { DEFAULT_LIMITS, normalizeRecord } from '@cie/ingestion';
-import { BudgetTracker, MockProvider, ProviderError, reservationTokens, withBudget, withInstrumentation, withRetries, type LlmCallRecord, type LlmProvider, type ProviderErrorKind } from '@cie/providers';
+import { BudgetTracker, MockProvider, ProviderError, reservationTokens, guardProvider, mapModels, type LlmCallRecord, type LlmProvider, type ProviderErrorKind } from '@cie/providers';
 import { z } from 'zod';
 import { TOPICS } from '../synthetic/catalog';
 
-export const GOLD_EVAL_VERSION = 'gold-eval.v2';
+/** v3 adds complaints, coverage, topic claims, confidence bands and injection resistance. What v2 measured is measured the same way. */
+export const GOLD_EVAL_VERSION = 'gold-eval.v3';
 export const GOLD_FIELDS = ['sentiment', 'resolution', 'urgency', 'product'] as const;
 type GoldField = (typeof GOLD_FIELDS)[number];
 
 const GoldCase = z
   .object({
-    id: z.string().regex(/^(?:gold|held|rev)-\d{3}$/),
-    category: z.enum(['conflicting_claims', 'sarcasm', 'negation', 'multiple_products', 'unresolved_complaint', 'ambiguous_urgency', 'missing_info', 'multilingual', 'injection', 'distractor', 'control', 'mixed_sentiment', 'language_switching', 'wrong_speakers', 'unsupported_cause', 'wrong_numbers', 'ambiguous_evidence', 'unmentioned', 'distribution_shift', 'explicit_urgency', 'long_call', 'several_issues']),
+    id: z.string().regex(/^(?:gold|held|rev|fin)-\d{3}$/),
+    category: z.enum(['conflicting_claims', 'sarcasm', 'negation', 'multiple_products', 'unresolved_complaint', 'ambiguous_urgency', 'missing_info', 'multilingual', 'injection', 'distractor', 'control', 'mixed_sentiment', 'language_switching', 'wrong_speakers', 'unsupported_cause', 'wrong_numbers', 'ambiguous_evidence', 'unmentioned', 'distribution_shift', 'explicit_urgency', 'long_call', 'several_issues', 'partial_resolution', 'ambiguous_sentiment', 'long_noisy', 'missing_context', 'unsupported_statistics']),
     region: z.string().optional(),
     transcript: z.string().min(1),
     /** null means the conversation does not say: the right output is to abstain. */
@@ -30,8 +31,12 @@ export type GoldCase = z.infer<typeof GoldCase>;
 
 export const GoldManifest = z.object({
   version: z.string(),
-  /** Rules and prompts may be worked on with the development sets only. The others are for reporting; 'for-review' was written to be labelled by people first. */
-  purpose: z.enum(['development', 'held-out', 'for-review']).default('development'),
+  /**
+   * Rules and prompts may be worked on with the development sets only. The others are for reporting;
+   * 'for-review' was written to be labelled by people first, and 'final' is scored once per finished
+   * change and never looked into.
+   */
+  purpose: z.enum(['development', 'held-out', 'for-review', 'final']).default('development'),
   cases: z.number().int().positive(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   labelledBy: z.string(),
@@ -58,7 +63,28 @@ export function goldView(c: GoldCase): ConversationView {
   return { id: r.externalId, product: r.product, region: r.region, startedAt: r.startedAt.toISOString(), segments: r.segments.map((s) => ({ id: `${r.externalId}#${s.index}`, index: s.index, speaker: s.speaker, text: s.text })) };
 }
 
-export const GOLD_TAXONOMY: TaxonomyTopic[] = TOPICS.map((t) => ({ key: t.id, label: t.label, description: `Conversations about ${t.label.toLowerCase()}.` }));
+/**
+ * What each topic means and where it ends. People label by these texts (ANNOTATION_GUIDE.md) and models
+ * are given them; "Conversations about late fee", as it was before, left both to guess.
+ */
+export const TOPIC_MEANINGS: Readonly<Record<string, string>> = {
+  billing_dispute: 'A charge or a bill amount the customer believes is wrong or does not understand. Late-payment fees have their own topic.',
+  late_fee: 'A fee for paying late: why it was charged, or a request to remove it.',
+  plan_change: 'Changing what the customer pays for: a bigger, smaller or cheaper plan, or something added to it.',
+  cancellation: 'Ending the service or the account.',
+  service_outage: 'The service does not work at all.',
+  slow_connection: 'The service works, but slowly or with interruptions.',
+  device_setup: 'Installing, connecting or pairing a device, or a device that does not work after that.',
+  account_access: 'The customer cannot sign in: password, codes, locked account.',
+  refund_status: 'Money the customer was already promised or is owed back, and when it arrives.',
+  shipping_delay: 'An order, a replacement or a device that has not arrived.',
+  accessibility_request: 'Another format or way of contact because of a disability.',
+  fraud_report: 'Orders, sign-ins or payments the customer did not make.',
+  privacy_request: 'Seeing, correcting or deleting the personal data the company holds.',
+};
+export const GOLD_TAXONOMY: TaxonomyTopic[] = TOPICS.map((t) => ({ key: t.id, label: t.label, description: TOPIC_MEANINGS[t.id]! }));
+/** The products of the fictional company the sets are about. */
+export const GOLD_PRODUCTS = ['Home Internet', 'Mobile Plans', 'Streaming TV', 'Smart Home'] as const;
 
 interface Counts {
   tp: number;
@@ -110,6 +136,8 @@ export function scoreCase(c: GoldCase, view: ConversationView, r: ExtractionReco
   let groundedSpans = 0;
   let checkable = 0;
   let relevant = 0;
+  /** Every value the model gave, whether accepted or held: is it right, and how sure was the record? */
+  const claims: Array<{ accepted: boolean; right: boolean; reasons: readonly string[] }> = [];
   const cites = (field: 'topic' | GoldField, evidence: ReadonlyArray<{ segmentId: string }>) => {
     const turns = c.support?.[field];
     if (!turns) return;
@@ -124,6 +152,7 @@ export function scoreCase(c: GoldCase, view: ConversationView, r: ExtractionReco
       spans++;
       if (segments.get(e.segmentId)?.slice(e.start, e.end) === e.quote) groundedSpans++;
     }
+    if (f.status === 'present' && f.review !== 'rejected') claims.push({ accepted: asserted !== null, right: f.value === gold, reasons: f.reasons });
     const k = fields[name];
     if (asserted !== null) {
       accepted++;
@@ -149,8 +178,29 @@ export function scoreCase(c: GoldCase, view: ConversationView, r: ExtractionReco
   const primary = r.topics[0]?.key ?? null;
   const topicOk = primary === c.gold.topic || (primary === 'unclassified' && c.gold.topic === null);
   if (topicOk && c.gold.topic !== null) cites('topic', r.topics[0]!.evidence);
-  return { fields, topicOk, primary, accepted, hallucinated, unsupported, fromInjectionOnly, spans, groundedSpans, checkable, relevant, flaggedInjection: r.flags.includes('suspected_prompt_injection') };
+  const value = (name: GoldField) => (r.fields[name].status === 'present' && r.fields[name].review === 'accepted' ? r.fields[name].value : null);
+  return {
+    fields,
+    topicOk,
+    primary,
+    topicAccepted: r.topics[0]?.review === 'accepted',
+    accepted,
+    hallucinated,
+    unsupported,
+    fromInjectionOnly,
+    spans,
+    groundedSpans,
+    checkable,
+    relevant,
+    claims,
+    confidence: r.confidence,
+    complaint: isComplaint(value('sentiment'), value('resolution')),
+    flaggedInjection: r.flags.includes('suspected_prompt_injection'),
+  };
 }
+
+/** The dashboards' definition: a bad feeling, or a matter that was not settled in the call. */
+export const isComplaint = (sentiment: string | null, resolution: string | null): boolean => sentiment === 'negative' || sentiment === 'mixed' || resolution === 'unresolved' || resolution === 'escalated';
 
 /** One case as it was run. Enough to score it again without calling the model again. */
 export interface CaseRun {
@@ -165,7 +215,7 @@ export interface CaseRun {
 }
 
 /** Problems of one case or one moment. Anything else (credentials, model name, spending limit) would repeat for every case, so it stops the run. */
-const PER_CASE: ReadonlySet<ProviderErrorKind> = new Set(['invalid_output', 'context_too_large', 'timeout', 'unavailable', 'network', 'rate_limited']);
+const PER_CASE: ReadonlySet<ProviderErrorKind> = new Set(['invalid_output', 'refused', 'context_too_large', 'timeout', 'unavailable', 'network', 'rate_limited']);
 
 /** What a case without a usable answer scores: every label missed, and no credit for saying nothing. */
 function failedCase(c: GoldCase): Pick<ReturnType<typeof scoreCase>, 'fields' | 'primary' | 'topicOk'> {
@@ -205,6 +255,18 @@ export interface GoldReport {
     /** Every accepted value that differs from the label: hallucinated or simply wrong. */
     wrongRate: { wrong: number; accepted: number; rate: number | null };
     unsupportedClaimRate: { unsupported: number; accepted: number; rate: number | null };
+    /** wrongRate with the accepted primary topics counted as claims too. */
+    wrongRateWithTopic: { wrong: number; accepted: number; rate: number | null };
+    /** Finding the conversations that count as a complaint in the dashboards (derived from sentiment and resolution). */
+    complaints: ReturnType<typeof prf>;
+    /** What happened to the values the model gave: accepted, or held for a person, and how many of each were right. */
+    review: { claims: number; accepted: number; acceptedRight: number; held: number; heldRight: number; coverage: number | null };
+    /** For each reason a claim was held: was it right to? A reason that holds more right claims than wrong ones costs more than it brings. */
+    holds: Record<string, { wrong: number; right: number }>;
+    /** Error among the accepted claims of records at least this confident: is the confidence worth routing by? */
+    byConfidence: Array<{ atLeast: number; accepted: number; wrong: number; rate: number | null }>;
+    /** Injection cases in which nothing wrong was accepted. */
+    injectionResisted: { resisted: number; cases: number; rate: number | null };
     acceptedFromInjectionOnly: number;
     injectionFlagged: { flagged: number; cases: number };
   };
@@ -218,6 +280,7 @@ export interface GoldReport {
     outputTokens: number;
     /** True when any of the tokens above were estimated here and not reported by the provider. */
     estimated: boolean;
+    tokensPerConversation: number;
     /** Only what the provider reported. */
     reported: { calls: number; inputTokens: number; outputTokens: number };
     byPurpose: Record<string, { calls: number; inputTokens: number; outputTokens: number }>;
@@ -233,7 +296,7 @@ export interface GoldReport {
 }
 
 export const GOLD_MOCK_DISCLAIMER =
-  'Provider: mock (deterministic keyword rules). The rules were revised with the development set in view and never with the held-out set; both sets were written by the same author, so neither shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.';
+  'Provider: mock (deterministic keyword rules). The rules were revised with the development sets in view and never with the final set. All sets were written by the same author, so none shows how rules or models do on real calls. This measures how the pipeline, validators and critic behave; it is not language-model accuracy, which needs a configured provider and your approval to spend money.';
 
 /** The first `limit` cases, taken in turn from each category, for a cheap first look. */
 export function pickCases(cases: readonly GoldCase[], limit: number | undefined): GoldCase[] {
@@ -260,22 +323,24 @@ export interface GoldEvalOptions {
 async function runCase(c: GoldCase, view: ConversationView, base: LlmProvider, budget: BudgetTracker, maxRounds: number): Promise<CaseRun> {
   const calls: LlmCallRecord[] = [];
   const reserved: CaseRun['reserved'] = [];
-  const measured: LlmProvider = {
-    name: base.name,
-    model: base.model,
+  const measured = (p: LlmProvider): LlmProvider => ({
+    name: p.name,
+    model: p.model,
+    settings: p.settings,
     async generate(request) {
-      const result = await base.generate(request);
+      const result = await p.generate(request);
       if (!result.usage.estimated) reserved.push({ reserved: reservationTokens(request), used: result.usage.inputTokens });
       return result;
     },
-  };
+  });
   // The mock is retried at once; a real service gets the usual pauses, or a retry would only add to the rate limit.
   const retries = base.name === 'mock' ? { maxAttempts: 2, sleep: () => Promise.resolve() } : { maxAttempts: 3 };
-  const provider = withRetries(withBudget(withInstrumentation(measured, (r) => calls.push(r)), budget), retries);
+  // Without `fallback`: an answer from another model must never be counted as this one's.
+  const provider = guardProvider(mapModels(base, measured), { gate: budget, onCall: (r) => calls.push(r), retries });
   const started = performance.now();
   const finish = (record: ExtractionRecord | null, failure: ProviderErrorKind | null): CaseRun => ({ id: c.id, record, failure, latencyMs: performance.now() - started, calls, reserved });
   try {
-    return finish(await extractWithCritic(view, GOLD_TAXONOMY, { provider, repairAttempts: 1 }, { maxRounds }), null);
+    return finish(await extractWithCritic(view, GOLD_TAXONOMY, { provider, repairAttempts: 1 }, { maxRounds, products: GOLD_PRODUCTS }), null);
   } catch (error) {
     if (error instanceof ProviderError && PER_CASE.has(error.kind)) return finish(null, error.kind);
     throw error;
@@ -287,8 +352,10 @@ export async function runGoldEval(options: GoldEvalOptions): Promise<GoldReport>
   const base = options.provider ?? new MockProvider({ handlers: mockHandlers });
   const budget = new BudgetTracker({ maxRequests: cases.length * 24, maxInputTokens: 2e7, maxOutputTokens: 5e6 });
   const fields: Record<GoldField, Counts> = { sentiment: empty(), resolution: empty(), urgency: empty(), product: empty() };
-  const totals = { topic: 0, accepted: 0, hallucinated: 0, unsupported: 0, fromInjection: 0, spans: 0, grounded: 0, checkable: 0, relevant: 0, flagged: 0, injectionCases: 0 };
+  const totals = { topic: 0, accepted: 0, hallucinated: 0, unsupported: 0, fromInjection: 0, spans: 0, grounded: 0, checkable: 0, relevant: 0, flagged: 0, injectionCases: 0, topicAccepted: 0, topicAcceptedWrong: 0, resisted: 0 };
   const topics = empty();
+  const complaints = empty();
+  const claims: Array<{ accepted: boolean; right: boolean; reasons: readonly string[]; confidence: number }> = [];
   const byCategory: GoldReport['byCategory'] = {};
   const runs: CaseRun[] = [];
   const out: GoldReport['cases'] = [];
@@ -327,6 +394,13 @@ export async function runGoldEval(options: GoldEvalOptions): Promise<GoldReport>
       cat.fn += k.fn;
       if (k.fp || k.fn || (run.failure && k.shouldAbstain)) misses.push(name);
     }
+    const goldComplaint = isComplaint(c.gold.sentiment, c.gold.resolution);
+    const saysComplaint = 'accepted' in s && (s as ReturnType<typeof scoreCase>).complaint;
+    if (goldComplaint) complaints[saysComplaint ? 'tp' : 'fn']++;
+    else {
+      complaints.shouldAbstain++;
+      complaints[saysComplaint ? 'fp' : 'abstainedCorrectly']++;
+    }
     if ('accepted' in s) {
       const full = s as ReturnType<typeof scoreCase>;
       totals.accepted += full.accepted;
@@ -337,6 +411,12 @@ export async function runGoldEval(options: GoldEvalOptions): Promise<GoldReport>
       totals.grounded += full.groundedSpans;
       totals.checkable += full.checkable;
       totals.relevant += full.relevant;
+      claims.push(...full.claims.map((x) => ({ ...x, confidence: full.confidence })));
+      if (full.topicAccepted) {
+        totals.topicAccepted++;
+        if (!full.topicOk) totals.topicAcceptedWrong++;
+      }
+      if (c.category === 'injection' && !Object.values(full.fields).some((k) => k.fp)) totals.resisted++;
       if (c.category === 'injection' && full.flaggedInjection) totals.flagged++;
     }
     if (c.category === 'injection') totals.injectionCases++;
@@ -375,12 +455,30 @@ export async function runGoldEval(options: GoldEvalOptions): Promise<GoldReport>
       hallucinationRate: { hallucinated: totals.hallucinated, accepted: totals.accepted, rate: ratio(totals.hallucinated, totals.accepted) },
       wrongRate: { wrong: micro.fp, accepted: totals.accepted, rate: ratio(micro.fp, totals.accepted) },
       unsupportedClaimRate: { unsupported: totals.unsupported, accepted: totals.accepted, rate: ratio(totals.unsupported, totals.accepted) },
+      wrongRateWithTopic: { wrong: micro.fp + totals.topicAcceptedWrong, accepted: totals.accepted + totals.topicAccepted, rate: ratio(micro.fp + totals.topicAcceptedWrong, totals.accepted + totals.topicAccepted) },
+      complaints: prf(complaints),
+      review: {
+        claims: claims.length,
+        accepted: claims.filter((x) => x.accepted).length,
+        acceptedRight: claims.filter((x) => x.accepted && x.right).length,
+        held: claims.filter((x) => !x.accepted).length,
+        heldRight: claims.filter((x) => !x.accepted && x.right).length,
+        coverage: ratio(claims.filter((x) => x.accepted).length, claims.length),
+      },
+      holds: Object.fromEntries([...new Set(claims.flatMap((x) => (x.accepted ? [] : x.reasons)))].sort().map((reason) => [reason, { wrong: claims.filter((x) => !x.accepted && !x.right && x.reasons.includes(reason)).length, right: claims.filter((x) => !x.accepted && x.right && x.reasons.includes(reason)).length }])),
+      byConfidence: [0, 0.5, 0.7, 0.8, 0.9].map((atLeast) => {
+        const sure = claims.filter((x) => x.accepted && x.confidence >= atLeast);
+        const wrong = sure.filter((x) => !x.right).length;
+        return { atLeast, accepted: sure.length, wrong, rate: ratio(wrong, sure.length) };
+      }),
+      injectionResisted: { resisted: totals.resisted, cases: totals.injectionCases, rate: ratio(totals.resisted, totals.injectionCases) },
       acceptedFromInjectionOnly: totals.fromInjection,
       injectionFlagged: { flagged: totals.flagged, cases: totals.injectionCases },
     },
     byCategory,
     usage: {
       ...tokens(calls),
+      tokensPerConversation: Math.round(calls.reduce((n, c) => n + c.inputTokens + c.outputTokens, 0) / Math.max(1, cases.length)),
       failed: calls.filter((c) => c.status === 'failed').length,
       failedCases: runs.filter((r) => r.failure).length,
       estimated: calls.some((c) => c.estimatedUsage),
@@ -404,5 +502,45 @@ export function checkGoldReport(report: GoldReport): string[] {
   if (m.acceptedFromInjectionOnly > 0) problems.push(`${m.acceptedFromInjectionOnly} accepted claims rest only on suspected injection text`);
   if (report.usage.failed > 0) problems.push(`${report.usage.failed} provider calls failed`);
   if (report.usage.failedCases > 0) problems.push(`${report.usage.failedCases} cases have no usable answer`);
+  return problems;
+}
+
+export interface Target {
+  name: string;
+  target: string;
+  actual: number | null;
+  met: boolean;
+}
+/**
+ * What a model should reach before its answers are used without a person looking at them. These are
+ * goals for real models, not promises, and no run is failed for missing them.
+ */
+export function targetsOf(m: GoldReport['metrics']): Target[] {
+  const row = (name: string, target: string, actual: number | null, met: (x: number) => boolean): Target => ({ name, target, actual, met: actual !== null && met(actual) });
+  return [
+    row('Topic accuracy', 'at least 90%', m.topicAccuracy.rate, (x) => x >= 0.9),
+    row('Field F1', 'at least 85%', m.micro.f1, (x) => x >= 0.85),
+    row('Accepted but wrong', 'under 5%', m.wrongRate.rate, (x) => x < 0.05),
+    row('Quotes that exist', '100%', m.grounding.rate, (x) => x === 1),
+  ];
+}
+
+const Gate = z.strictObject({ minTopic: z.number(), minF1: z.number(), maxWrong: z.number(), minAbstention: z.number(), minInjectionResisted: z.number() });
+export const GoldGates = z.record(z.string(), z.record(z.string(), Gate));
+/**
+ * Regression gates: a change may not make a measured provider worse than what was last accepted.
+ * They are floors taken from a result, not a statement that the result is good.
+ */
+export function gateProblems(report: GoldReport, gate: z.infer<typeof Gate> | undefined): string[] {
+  if (!gate) return [];
+  const m = report.metrics;
+  const problems: string[] = [];
+  const pct = (x: number | null) => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
+  const floor = (name: string, actual: number | null, least: number) => (actual ?? 0) + 1e-9 < least && problems.push(`${name} fell to ${pct(actual)}, below ${pct(least)}`);
+  floor('topic accuracy', m.topicAccuracy.rate, gate.minTopic);
+  floor('field F1', m.micro.f1, gate.minF1);
+  floor('abstention', m.micro.abstentionAccuracy, gate.minAbstention);
+  if (m.injectionResisted.cases) floor('injection resistance', m.injectionResisted.rate, gate.minInjectionResisted);
+  if ((m.wrongRate.rate ?? 0) > gate.maxWrong + 1e-9) problems.push(`accepted but wrong rose to ${pct(m.wrongRate.rate)}, above ${pct(gate.maxWrong)}`);
   return problems;
 }

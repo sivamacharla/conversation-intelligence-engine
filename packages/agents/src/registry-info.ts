@@ -8,7 +8,7 @@ import { extractionAgent } from './agents/extraction';
 export interface PromptVersion {
   agent: string;
   version: string;
-  /** SHA-256 of the system prompt and output schema name: any edit to the prompt changes it. */
+  /** SHA-256 of the system prompt, the fixed rules and the output schema name: any edit to them changes it. */
   sha256: string;
   maxOutputTokens: number;
 }
@@ -18,7 +18,7 @@ export function promptRegistry(): PromptVersion[] {
   return [discoveryAgent, extractionAgent, criticAgent, plannerAgent, composerAgent, actionPlannerAgent].map((a) => ({
     agent: a.name,
     version: a.version,
-    sha256: createHash('sha256').update(`${a.system}\u0000${a.outputName}`).digest('hex'),
+    sha256: createHash('sha256').update([a.system, a.outputName, ...(a.rules ? [a.rules] : [])].join('\u0000')).digest('hex'),
     maxOutputTokens: a.maxOutputTokens,
   }));
 }

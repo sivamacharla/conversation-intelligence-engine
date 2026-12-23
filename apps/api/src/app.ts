@@ -6,6 +6,7 @@ import rateLimit from '@fastify/rate-limit';
 import { startReconciler, type PrismaClient } from '@cie/db';
 import { scrubPii } from '@cie/ingestion';
 import { createLogger, isSafeRequestId, newRequestId, RequestMetrics, toSafeErrorLog, type Logger } from '@cie/observability';
+import { createStore, type ObjectStore } from '@cie/storage';
 import { Redis } from 'ioredis';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { authPlugin, CLIENT_HEADER } from './auth';
@@ -31,9 +32,12 @@ export interface AppDeps {
   config: AppConfig;
   prisma: PrismaClient;
   logger?: Logger;
+  /** Defaults to the configured storage. */
+  store?: ObjectStore;
 }
 
-export async function buildApp({ config, prisma, logger }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, prisma, logger, store: injectedStore }: AppDeps): Promise<FastifyInstance> {
+  const store = injectedStore ?? createStore(config.storage);
   const log: FastifyBaseLogger = logger ?? createLogger({ name: 'cie-api', level: config.logLevel, scrub: scrubPii });
   const app = Fastify({
     loggerInstance: log,
@@ -117,13 +121,13 @@ export async function buildApp({ config, prisma, logger }: AppDeps): Promise<Fas
   });
   await app.register(authPlugin, { prisma, policy: config.sessionPolicy });
 
-  await app.register(healthRoutes, { prisma });
+  await app.register(healthRoutes, { prisma, store });
   await app.register(authRoutes, { prisma, config });
   if (!config.demoLoginEnabled) await app.register(accountRoutes, { prisma, config });
   await app.register(memberRoutes, { prisma });
-  await app.register(privacyRoutes, { prisma, config });
+  await app.register(privacyRoutes, { prisma, config, store });
   await app.register(ingestionRoutes, { prisma, config });
-  await app.register(ingestionJobRoutes, { prisma, config });
+  await app.register(ingestionJobRoutes, { prisma, config, store });
   await app.register(conversationRoutes, { prisma });
   await app.register(analysisRoutes, { prisma, config });
   await app.register(intelligenceRoutes, { prisma });

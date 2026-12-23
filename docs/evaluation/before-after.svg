@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 392" width="1060" height="392" font-family="system-ui, -apple-system, Segoe UI, sans-serif" role="img" aria-label="Mock provider, before and after this change. Keyword rules, not a language model. Labels drafted by an AI assistant, not reviewed by people. For &quot;accepted but wrong&quot;, less is better.">
+<rect width="1060" height="392" fill="#ffffff"/>
+<text x="24" y="32" font-size="17" fill="#191919" font-weight="600">Mock provider, before and after this change</text>
+<text x="24" y="52" font-size="12" fill="#666666">Keyword rules, not a language model. Labels drafted by an AI assistant, not reviewed by people. For &quot;accepted but wrong&quot;, less is better.</text>
+<rect x="24" y="66" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="42" y="76" font-size="12" fill="#191919">before (9f6df1d)</text>
+<rect x="171.6" y="66" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="189.6" y="76" font-size="12" fill="#191919">after</text>
+<line x1="246.6" y1="72" x2="268.6" y2="72" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="274.6" y="76" font-size="12" fill="#191919">target</text>
+<text x="24" y="102" font-size="13" fill="#191919" font-weight="600">review-v1, 48 cases</text>
+<text x="24" y="118" font-size="11" fill="#666666">Used to study errors for this change</text>
+<line x1="192" y1="128" x2="192" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="192" y="368" font-size="11" fill="#666666" text-anchor="middle">0%</text>
+<line x1="267" y1="128" x2="267" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="267" y="368" font-size="11" fill="#666666" text-anchor="middle">25%</text>
+<line x1="342" y1="128" x2="342" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="342" y="368" font-size="11" fill="#666666" text-anchor="middle">50%</text>
+<line x1="417" y1="128" x2="417" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="417" y="368" font-size="11" fill="#666666" text-anchor="middle">75%</text>
+<line x1="492" y1="128" x2="492" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="492" y="368" font-size="11" fill="#666666" text-anchor="middle">100%</text>
+<text x="182" y="160" font-size="12" fill="#191919" text-anchor="end">Topic right</text>
+<path d="M192 139h121.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-121.0z" fill="#257de0"/>
+<path d="M192 157h121.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-121.0z" fill="#f47230"/>
+<line x1="462" y1="134" x2="462" y2="178" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="320" y="140" width="35" height="14" fill="#ffffff"/>
+<text x="322" y="151" font-size="11" fill="#191919">41.7%</text>
+<rect x="320" y="158" width="35" height="14" fill="#ffffff"/>
+<text x="322" y="169" font-size="11" fill="#191919">41.7%</text>
+<text x="182" y="216" font-size="12" fill="#191919" text-anchor="end">Field F1</text>
+<path d="M192 195h162.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-162.7z" fill="#257de0"/>
+<path d="M192 213h171.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-171.3z" fill="#f47230"/>
+<line x1="447" y1="190" x2="447" y2="234" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="361.6666666666667" y="196" width="35" height="14" fill="#ffffff"/>
+<text x="363.6666666666667" y="207" font-size="11" fill="#191919">55.6%</text>
+<rect x="370.32467532467535" y="214" width="35" height="14" fill="#ffffff"/>
+<text x="372.32467532467535" y="225" font-size="11" fill="#191919">58.4%</text>
+<text x="182" y="272" font-size="12" fill="#191919" text-anchor="end">Accepted but wrong</text>
+<path d="M192 251h91.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-91.5z" fill="#257de0"/>
+<path d="M192 269h63.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-63.2z" fill="#f47230"/>
+<line x1="207" y1="246" x2="207" y2="290" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="290.45454545454544" y="252" width="35" height="14" fill="#ffffff"/>
+<text x="292.45454545454544" y="263" font-size="11" fill="#191919">31.8%</text>
+<rect x="262.2413793103448" y="270" width="35" height="14" fill="#ffffff"/>
+<text x="264.2413793103448" y="281" font-size="11" fill="#191919">22.4%</text>
+<text x="182" y="328" font-size="12" fill="#191919" text-anchor="end">Quotes that exist</text>
+<path d="M192 307h296.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-296.0z" fill="#257de0"/>
+<path d="M192 325h296.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-296.0z" fill="#f47230"/>
+<line x1="492" y1="302" x2="492" y2="346" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="495" y="308" width="41.400000000000006" height="14" fill="#ffffff"/>
+<text x="497" y="319" font-size="11" fill="#191919">100.0%</text>
+<rect x="495" y="326" width="41.400000000000006" height="14" fill="#ffffff"/>
+<text x="497" y="337" font-size="11" fill="#191919">100.0%</text>
+<text x="536" y="102" font-size="13" fill="#191919" font-weight="600">final-v1, 70 cases</text>
+<text x="536" y="118" font-size="11" fill="#666666">Written after the rules were frozen, scored once</text>
+<line x1="704" y1="128" x2="704" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="704" y="368" font-size="11" fill="#666666" text-anchor="middle">0%</text>
+<line x1="779" y1="128" x2="779" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="779" y="368" font-size="11" fill="#666666" text-anchor="middle">25%</text>
+<line x1="854" y1="128" x2="854" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="854" y="368" font-size="11" fill="#666666" text-anchor="middle">50%</text>
+<line x1="929" y1="128" x2="929" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="929" y="368" font-size="11" fill="#666666" text-anchor="middle">75%</text>
+<line x1="1004" y1="128" x2="1004" y2="352" stroke="#e4e4e4" stroke-width="1"/>
+<text x="1004" y="368" font-size="11" fill="#666666" text-anchor="middle">100%</text>
+<text x="694" y="160" font-size="12" fill="#191919" text-anchor="end">Topic right</text>
+<path d="M704 139h81.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-81.7z" fill="#257de0"/>
+<path d="M704 157h81.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-81.7z" fill="#f47230"/>
+<line x1="974" y1="134" x2="974" y2="178" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="792.7142857142857" y="140" width="35" height="14" fill="#ffffff"/>
+<text x="794.7142857142857" y="151" font-size="11" fill="#191919">28.6%</text>
+<rect x="792.7142857142857" y="158" width="35" height="14" fill="#ffffff"/>
+<text x="794.7142857142857" y="169" font-size="11" fill="#191919">28.6%</text>
+<text x="694" y="216" font-size="12" fill="#191919" text-anchor="end">Field F1</text>
+<path d="M704 195h135.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-135.4z" fill="#257de0"/>
+<path d="M704 213h131.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-131.7z" fill="#f47230"/>
+<line x1="959" y1="190" x2="959" y2="234" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="846.3700787401574" y="196" width="35" height="14" fill="#ffffff"/>
+<text x="848.3700787401574" y="207" font-size="11" fill="#191919">46.5%</text>
+<rect x="842.7142857142858" y="214" width="35" height="14" fill="#ffffff"/>
+<text x="844.7142857142858" y="225" font-size="11" fill="#191919">45.2%</text>
+<text x="694" y="272" font-size="12" fill="#191919" text-anchor="end">Accepted but wrong</text>
+<path d="M704 251h60.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-60.0z" fill="#257de0"/>
+<path d="M704 269h61.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-61.8z" fill="#f47230"/>
+<line x1="719" y1="246" x2="719" y2="290" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="771" y="252" width="35" height="14" fill="#ffffff"/>
+<text x="773" y="263" font-size="11" fill="#191919">21.3%</text>
+<rect x="772.7534246575342" y="270" width="35" height="14" fill="#ffffff"/>
+<text x="774.7534246575342" y="281" font-size="11" fill="#191919">21.9%</text>
+<text x="694" y="328" font-size="12" fill="#191919" text-anchor="end">Quotes that exist</text>
+<path d="M704 307h296.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-296.0z" fill="#257de0"/>
+<path d="M704 325h296.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-296.0z" fill="#f47230"/>
+<line x1="1004" y1="302" x2="1004" y2="346" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="1007" y="308" width="41.400000000000006" height="14" fill="#ffffff"/>
+<text x="1009" y="319" font-size="11" fill="#191919">100.0%</text>
+<rect x="1007" y="326" width="41.400000000000006" height="14" fill="#ffffff"/>
+<text x="1009" y="337" font-size="11" fill="#191919">100.0%</text>
+</svg>
