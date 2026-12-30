@@ -1,0 +1,12 @@
+# The public demo on Render's free plan (https://render.com/docs/free). See infra/demo/README.md.
+services:
+  - type: web
+    name: conversation-intelligence-demo
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerfilePath: ./infra/demo/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/ready
+    # Deploys a commit on main only after its GitHub checks have passed.
+    autoDeployTrigger: checksPass

@@ -1,0 +1,51 @@
+name: demo
+
+# Builds the public demo, starts it with the limits of the free host and checks it from the outside.
+# Run it by hand with a URL to check the deployed demo.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Address of the deployed demo, for example https://conversation-intelligence-demo.onrender.com
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker build -f infra/demo/Dockerfile -t cie-demo .
+      - name: Start with 512 MB and a tenth of a CPU
+        run: |
+          docker run -d --name demo -p 8080:8080 --memory 512m --memory-swap 512m --cpus 0.1 -e COMMIT_SHA=${{ github.sha }} cie-demo
+          timeout 180 sh -c 'until curl -fsS -o /dev/null http://localhost:8080/health/ready; do sleep 2; done'
+      - run: node infra/demo/smoke.mjs http://localhost:8080
+      - run: docker stats --no-stream demo && docker logs demo
+        if: always()
+
+  deployed:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: curl -fsS --retry 10 --retry-delay 15 --retry-all-errors "$URL/health/ready"
+        env:
+          URL: ${{ inputs.url }}
+      - run: node infra/demo/smoke.mjs "$URL"
+        env:
+          URL: ${{ inputs.url }}

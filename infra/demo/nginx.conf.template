@@ -1,0 +1,82 @@
+# The demo's only open port. It serves the web app, limits how often a visitor can call the API, and
+# lets through only the requests the demo is about. Everything else is refused here, before the API.
+worker_processes 1;
+pid /demo/run/nginx.pid;
+error_log stderr warn;
+events { worker_connections 256; }
+http {
+  include /etc/nginx/mime.types;
+  access_log off;
+  server_tokens off;
+  client_max_body_size 64k;
+  client_body_temp_path /demo/run/body;
+  proxy_temp_path /demo/run/proxy;
+  fastcgi_temp_path /demo/run/fastcgi;
+  uwsgi_temp_path /demo/run/uwsgi;
+  scgi_temp_path /demo/run/scgi;
+  gzip on;
+  gzip_types text/css application/javascript application/json image/svg+xml;
+
+  # The host's proxy adds the address it saw as the last entry, so a visitor cannot forge it.
+  map $http_x_forwarded_for $visitor { "~(?<last>[^, ]+)$" $last; default $remote_addr; }
+  limit_req_zone $visitor zone=visitor:1m rate=8r/s;
+  limit_req_zone $visitor zone=writes:1m rate=30r/m;
+  # One new analysis run every 30 seconds for the whole demo: a run takes a while on a small host.
+  limit_req_zone $server_name zone=runs:32k rate=2r/m;
+  limit_req_status 429;
+  limit_conn_zone $visitor zone=connections:1m;
+
+  map $request_method $write { default 1; GET 0; HEAD 0; }
+
+  server {
+    listen __PORT__;
+    server_name demo;
+    root /app/web;
+    limit_conn connections 20;
+    limit_req zone=visitor burst=40 nodelay;
+
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Robots-Tag "noindex" always;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $visitor;
+    proxy_set_header Connection "";
+    proxy_read_timeout 120s;
+
+    error_page 403 = @off;
+    error_page 429 = @slow;
+    location @off { internal; default_type application/json; return 403 '{"error":{"code":"forbidden","message":"This is switched off in the public demo. It works when you run the project yourself.","requestId":"demo"}}'; }
+    location @slow { internal; default_type application/json; return 429 '{"error":{"code":"rate_limited","message":"The demo is limiting requests. Wait half a minute and try again.","requestId":"demo"}}'; }
+
+    # Reading is open to signed-in demo users. Writing is not, except in the locations below.
+    location /v1/ { if ($write) { return 403; } proxy_pass http://127.0.0.1:4010; }
+    location /health/ { if ($write) { return 403; } proxy_pass http://127.0.0.1:4010; }
+
+    location ~ ^/v1/auth/(demo-login|logout)$ { limit_req zone=writes burst=15 nodelay; proxy_pass http://127.0.0.1:4010; }
+    location ~ ^/v1/chat/threads/[0-9a-f-]+/messages$ { limit_req zone=writes burst=15 nodelay; proxy_pass http://127.0.0.1:4010; }
+    location = /v1/analysis/runs { error_page 418 = @start-run; if ($write) { return 418; } proxy_pass http://127.0.0.1:4010; }
+    location @start-run { limit_req zone=runs burst=2 nodelay; proxy_pass http://127.0.0.1:4010; }
+    # Demo users are shared, so nobody is shown the questions of an earlier visitor.
+    location = /v1/chat/threads { error_page 418 = @new-thread; if ($write) { return 418; } default_type application/json; return 200 '{"items":[]}'; }
+    location @new-thread { limit_req zone=writes burst=15 nodelay; proxy_pass http://127.0.0.1:4010; }
+    # Neither request carries free text: a filter, and an empty body.
+    location ~ ^/v1/insights/(generate|[0-9a-f-]+/propose)$ { limit_req zone=writes burst=15 nodelay; proxy_pass http://127.0.0.1:4010; }
+    # An approval is passed on without its free-text note, which other visitors would see.
+    location ~ ^/v1/actions/[0-9a-f-]+/approve$ {
+      limit_req zone=writes burst=15 nodelay;
+      proxy_pass_request_body off;
+      proxy_set_header Content-Length "";
+      proxy_set_header Content-Type "";
+      proxy_pass http://127.0.0.1:4010;
+    }
+
+    location = /version.json { alias /demo/run/version.json; add_header Access-Control-Allow-Origin "*"; add_header Cache-Control "no-store"; }
+    location = /robots.txt { default_type text/plain; return 200 "User-agent: *\nDisallow: /\n"; }
+    location /assets/ { expires 1y; try_files $uri =404; }
+    location / { try_files $uri /index.html; }
+  }
+}
