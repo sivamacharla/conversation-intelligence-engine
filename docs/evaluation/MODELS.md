@@ -56,6 +56,9 @@ pnpm eval:models --providers openai:gpt-6-luna --set review-v1 --limit 8 --appro
 pnpm eval:models --providers mock,openai:gpt-6-luna,openai:gpt-6-luna~gpt-6.2-sol --set final-v1 --approve-spend-usd 3.50
 ```
 
+The estimate needs the prices but no key and no account, and it calls nobody. It ends with exit code 3, which `pnpm` reports as a
+failed command. In PowerShell, set the prices with `$env:LLM_PRICES='…'` instead of `export`.
+
 Answers are kept, so a run that stops is continued and not paid for again. It writes the numbers, how each target of
 [RESULTS.md](RESULTS.md#targets) was met, and a chart with one bar per model.
 
